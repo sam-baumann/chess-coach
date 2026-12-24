@@ -5,7 +5,7 @@ import { buildJump } from "../jump.ts";
 import { Markdown } from "./Markdown.tsx";
 
 type Item =
-  | { kind: "message"; id: string; role: "user" | "assistant"; text: string }
+  | { kind: "message"; id: string; role: "user" | "assistant"; text: string; streaming?: boolean }
   | { kind: "tool"; id: string; name: string; summary: string; state: "running" | "done" | "error" };
 
 /**
@@ -140,7 +140,7 @@ export function ChatPane({
             <div key={item.id} className={`msg ${item.role}`}>
               <div className="who">{item.role === "user" ? "you" : "coach"}</div>
               <div className="body">
-                <Markdown text={item.text} jump={jump} />
+                <Markdown text={item.text} jump={jump} streaming={item.streaming} />
               </div>
             </div>
           ),
@@ -190,7 +190,7 @@ function reduce(prev: Item[], e: ReviewEvent): Item[] {
       const id = `blk:${e.blockId}`;
       const idx = prev.findIndex((i) => i.id === id);
       if (idx === -1) {
-        return [...prev, { kind: "message", id, role: "assistant", text: e.text }];
+        return [...prev, { kind: "message", id, role: "assistant", text: e.text, streaming: true }];
       }
       const next = [...prev];
       const item = next[idx];
@@ -204,7 +204,7 @@ function reduce(prev: Item[], e: ReviewEvent): Item[] {
       if (idx === -1) return [...prev, { kind: "message", id, role: "assistant", text: e.text }];
       const next = [...prev];
       const item = next[idx];
-      if (item.kind === "message") next[idx] = { ...item, text: e.text };
+      if (item.kind === "message") next[idx] = { ...item, text: e.text, streaming: false };
       return next;
     }
     case "tool_start":
