@@ -95,6 +95,12 @@ export type SweepEvent =
 
 /** Events pushed over SSE while the agent works on a review. */
 export type ReviewEvent =
+  /**
+   * Sent once on connecting: everything said so far, and `current`, the events
+   * for whatever is unfinished. Replaces what the page shows, so a reload or a
+   * phone waking up lands in the middle of a turn rather than on a blank.
+   */
+  | { type: "snapshot"; messages: ReviewMessage[]; busy: boolean; current: ReviewEvent[] }
   | { type: "session"; sessionId: string; agentSessionId: string; skills: string[] }
   /** Incremental assistant text. Concatenate deltas sharing a `blockId`. */
   | { type: "assistant_delta"; blockId: string; text: string }

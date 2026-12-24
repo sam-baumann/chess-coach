@@ -24,6 +24,7 @@ import {
 } from "./config.ts";
 import { getDb } from "./db.ts";
 import { PROBE_SCRIPT, scanPath, sweepStatus } from "./sweep.ts";
+import { Turn } from "./turn.ts";
 
 /**
  * The agent side of the hub.
@@ -199,6 +200,8 @@ export function agentEnv(): Record<string, string | undefined> {
     ...process.env,
     ...userSignIn().env,
     UV_CACHE_DIR: AGENT_UV_CACHE,
+    // Has the CLI say when it goes idle; see the loop in attach().
+    CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS: "1",
   };
   delete env.LICHESS_API_TOKEN;
   // Bash exports functions under names like `BASH_FUNC_x%%`, and the sandbox
@@ -424,6 +427,7 @@ interface LiveSession {
   /** Ends the push generator; without it the iterator parks on a promise forever. */
   closeQueue: () => void;
   bus: EventEmitter;
+  turn: Turn;
   agentSessionId: string | null;
   /**
    * The API message id of the turn currently streaming. `stream_event` carries a
@@ -786,6 +790,7 @@ export function attach(sessionId: string, game: Game): EventEmitter {
     push: queue.push,
     closeQueue: queue.close,
     bus,
+    turn: new Turn(),
     agentSessionId: resume,
     recap: resume ? "" : recap(stored?.messages ?? []),
     streamMessageId: null,
@@ -795,17 +800,34 @@ export function attach(sessionId: string, game: Game): EventEmitter {
   };
   live.set(sessionId, session);
 
+  const emit = (ev: ReviewEvent) => {
+    // Kept with the messages, or someone who was away finds their question
+    // sitting there with no answer and no reason.
+    if (ev.type === "error" && session.turn.busy) appendMessage(sessionId, "assistant", `⚠ ${ev.message}`);
+    session.turn.apply(ev);
+    bus.emit("event", ev);
+  };
+
   void (async () => {
     try {
       for await (const msg of q) {
-        for (const ev of toReviewEvents(msg, session)) bus.emit("event", ev);
+        // The CLI's own word on whether it has stopped. A `result` isn't that: a
+        // message sent mid-turn may be folded into it or start another.
+        if (msg.type === "system" && msg.subtype === "session_state_changed") {
+          if (msg.state === "idle") {
+            session.turn.end();
+            closeIfUnwatched(sessionId);
+          } else {
+            session.turn.start();
+          }
+          continue;
+        }
+        for (const ev of toReviewEvents(msg, session)) emit(ev);
       }
     } catch (err) {
-      bus.emit("event", {
-        type: "error",
-        message: err instanceof Error ? err.message : String(err),
-      } satisfies ReviewEvent);
+      emit({ type: "error", message: err instanceof Error ? err.message : String(err) });
     } finally {
+      session.turn.end();
       // Only if this loop still owns the slot: closeSession() may already have
       // cleared it and a reconnect registered a newer session, which an
       // unconditional delete would drop — leaving two agents on one review.
@@ -826,7 +848,7 @@ export function sendUserTurn(sessionId: string, game: Game, text: string): void 
   // Only the SSE route's close handler schedules teardown. A client that posts
   // without ever opening the stream (EventSource blocked, or a non-browser
   // caller) would otherwise leave the agent resident for the server's lifetime.
-  if ((buses.get(sessionId)?.listenerCount("event") ?? 0) === 0) scheduleClose(sessionId);
+  closeIfUnwatched(sessionId);
 
   // The system prompt is fixed at attach() time, so a session opened before or
   // during a sweep is stuck being told no sweep exists. Correct it on the next
@@ -841,15 +863,27 @@ export function sendUserTurn(sessionId: string, game: Game, text: string): void 
       `probe_moments.py against it rather than scan_game.py.\n\n`;
     s.sweepAnnounced = true;
   }
+  s.turn.start();
   s.push(prefix + s.recap + text);
   s.recap = "";
 }
 
+/** What a page needs on connecting to show the review as it stands. */
+export function snapshot(sessionId: string): ReviewEvent {
+  const turn = live.get(sessionId)?.turn;
+  return {
+    type: "snapshot",
+    messages: getSession(sessionId)?.messages ?? [],
+    busy: turn?.busy ?? false,
+    current: turn?.events() ?? [],
+  };
+}
+
 /**
- * Closing on the last disconnect is right, but doing it *immediately* aborts the
- * agent mid-turn on a page navigation or a transient drop — and nothing re-sends
- * the pending question, so from the user's side it simply never gets answered.
- * The grace window lets a reconnect cancel the close.
+ * An agent nobody is watching is closed to free its memory, but never mid-turn:
+ * locking a phone drops the connection, and nothing re-sends the question, so it
+ * would simply never be answered. It is closed once the turn ends instead. The
+ * grace window saves restarting it for someone who is only reloading.
  */
 const CLOSE_GRACE_MS = 30_000;
 const closeTimers = new Map<string, NodeJS.Timeout>();
@@ -861,12 +895,17 @@ export function cancelScheduledClose(sessionId: string): void {
   closeTimers.delete(sessionId);
 }
 
-export function scheduleClose(sessionId: string): void {
+function unwatched(sessionId: string): boolean {
+  return (buses.get(sessionId)?.listenerCount("event") ?? 0) === 0;
+}
+
+export function closeIfUnwatched(sessionId: string): void {
+  if (!unwatched(sessionId)) return;
   cancelScheduledClose(sessionId);
   const timer = setTimeout(() => {
     closeTimers.delete(sessionId);
-    // Re-check: a viewer may have come back during the window.
-    if ((buses.get(sessionId)?.listenerCount("event") ?? 0) === 0) closeSession(sessionId);
+    // Mid-turn, going idle calls this again.
+    if (unwatched(sessionId) && !live.get(sessionId)?.turn.busy) closeSession(sessionId);
   }, CLOSE_GRACE_MS);
   timer.unref?.();
   closeTimers.set(sessionId, timer);
@@ -876,6 +915,11 @@ export function closeSession(sessionId: string): void {
   cancelScheduledClose(sessionId);
   const s = live.get(sessionId);
   if (s) {
+    // Only a shutdown closes one mid-turn.
+    if (s.turn.busy) {
+      appendMessage(sessionId, "assistant", "⚠ The hub was stopped before the coach finished. Ask again.");
+      s.turn.end();
+    }
     s.closeQueue();
     s.q.close();
     live.delete(sessionId);

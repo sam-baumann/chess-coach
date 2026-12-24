@@ -4,11 +4,12 @@ import { storedUsername, lichessToken, TOKEN_SETUP_HELP } from "./config.ts";
 import {
   attach,
   cancelScheduledClose,
+  closeIfUnwatched,
   createSession,
   getSession,
   listSessionsForGame,
-  scheduleClose,
   sendUserTurn,
+  snapshot,
 } from "./agent.ts";
 import { computeTrends, listEntries, rebuildIndex, skippedHeadings, themeVocab } from "./gamelog.ts";
 import { LichessError, fetchGames, getGame, listGames, upsertGames } from "./lichess.ts";
@@ -143,13 +144,11 @@ export function registerRoutes(app: FastifyInstance): void {
     cancelScheduledClose(session.id);
     const channel = openSse<ReviewEvent>(req, reply);
     const onEvent = (event: ReviewEvent) => channel.send(event);
+    channel.send(snapshot(session.id));
     bus.on("event", onEvent);
     req.raw.on("close", () => {
       bus.off("event", onEvent);
-      // Last viewer gone: stop the agent rather than leaving its process and
-      // queue resident for the life of the server — but after a grace window, so
-      // a navigation or a dropped connection doesn't abort a turn in flight.
-      if (bus.listenerCount("event") === 0) scheduleClose(session.id);
+      closeIfUnwatched(session.id);
     });
   });
 

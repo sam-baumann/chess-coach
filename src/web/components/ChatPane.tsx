@@ -1,12 +1,18 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { ReviewEvent, ReviewSession } from "@shared/events.ts";
+import type { ReviewEvent, ReviewMessage, ReviewSession } from "@shared/events.ts";
 import { api, streamReview } from "../api.ts";
 import { buildJump } from "../jump.ts";
 import { Markdown } from "./Markdown.tsx";
 
 type Item =
-  | { kind: "message"; id: string; role: "user" | "assistant"; text: string; streaming?: boolean }
+  | { kind: "message"; id: string; role: "user" | "assistant"; text: string; streaming?: boolean; sending?: boolean }
   | { kind: "tool"; id: string; name: string; summary: string; state: "running" | "done" | "error" };
+
+/** Away longer than this, a page may be holding a connection that is already dead. */
+const STALE_MS = 10_000;
+
+const stored = (messages: ReviewMessage[]): Item[] =>
+  messages.map((m) => ({ kind: "message", id: `stored:${m.id}`, role: m.role, text: m.content }));
 
 /**
  * Renders the agent's work as it happens. Tool events matter as much as text:
@@ -31,14 +37,7 @@ export function ChatPane({
   /** Show a half-move of a line the coach named but the game never played. */
   onVariation: (line: string, step: number) => void;
 }) {
-  const [items, setItems] = useState<Item[]>(() =>
-    session.messages.map((m) => ({
-      kind: "message" as const,
-      id: `stored:${m.id}`,
-      role: m.role,
-      text: m.content,
-    })),
-  );
+  const [items, setItems] = useState<Item[]>(() => stored(session.messages));
   const [thinking, setThinking] = useState(false);
   const [draft, setDraft] = useState("");
   const [skills, setSkills] = useState<string[]>([]);
@@ -53,29 +52,46 @@ export function ChatPane({
   );
 
   useEffect(() => {
-    const stop = streamReview(
-      session.id,
-      (e: ReviewEvent) => {
-        setItems((prev) => reduce(prev, e));
-        if (e.type === "session") setSkills(e.skills);
-        if (e.type === "thinking") setThinking(true);
-        // "error" clears it too: an error is exactly when the agent loop ends, so
-        // leaving the spinner up would pair the ⚠ with a permanent "thinking…".
-        if (
-          e.type === "assistant_delta" ||
-          e.type === "assistant_text" ||
-          e.type === "turn_done" ||
-          e.type === "error"
-        ) {
-          setThinking(false);
-        }
-      },
-      (connected) => {
-        setDisconnected(!connected);
-        if (!connected) setThinking(false);
-      },
-    );
-    return stop;
+    const open = () =>
+      streamReview(
+        session.id,
+        (e: ReviewEvent) => {
+          setItems((prev) => reduce(prev, e));
+          if (e.type === "snapshot") setThinking(e.busy && !e.current.some((c) => c.type === "assistant_delta"));
+          if (e.type === "session") setSkills(e.skills);
+          if (e.type === "thinking") setThinking(true);
+          // "error" clears it too: an error is exactly when the agent loop ends, so
+          // leaving the spinner up would pair the ⚠ with a permanent "thinking…".
+          if (
+            e.type === "assistant_delta" ||
+            e.type === "assistant_text" ||
+            e.type === "turn_done" ||
+            e.type === "error"
+          ) {
+            setThinking(false);
+          }
+        },
+        (connected) => {
+          setDisconnected(!connected);
+          if (!connected) setThinking(false);
+        },
+      );
+    let stop = open();
+    // A phone that slept can come back to a connection that looks open and isn't.
+    // Reconnecting brings a snapshot, so nothing said meanwhile is missed.
+    let hiddenAt = 0;
+    const onVisibility = () => {
+      if (document.hidden) hiddenAt = Date.now();
+      else if (Date.now() - hiddenAt > STALE_MS) {
+        stop();
+        stop = open();
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibility);
+      stop();
+    };
   }, [session.id]);
 
   // Follow the tail only while the reader is already at the bottom, so scrolling
@@ -89,13 +105,16 @@ export function ChatPane({
     const text = draft.trim();
     if (!text) return;
     setDraft("");
-    setItems((prev) => [...prev, { kind: "message", id: `local:${Date.now()}`, role: "user", text }]);
+    const id = `local:${Date.now()}`;
+    setItems((prev) => [...prev, { kind: "message", id, role: "user", text, sending: true }]);
     setThinking(true);
+    const sent = (prev: Item[]) => prev.map((i) => (i.id === id ? { ...i, sending: false } : i));
     try {
       await api.say(session.id, text);
+      setItems(sent);
     } catch (err) {
       setItems((prev) => [
-        ...prev,
+        ...sent(prev),
         { kind: "message", id: `err:${Date.now()}`, role: "assistant", text: `⚠ ${(err as Error).message}` },
       ]);
       setThinking(false);
@@ -156,7 +175,7 @@ export function ChatPane({
         {disconnected && (
           <p className="tool error">
             <span className="dot" />
-            connection lost — retrying. Anything the coach says meanwhile appears on reload.
+            connection lost — retrying. The coach keeps working, and its answer appears when you're back.
           </p>
         )}
       </div>
@@ -186,6 +205,12 @@ export function ChatPane({
 /** Fold one wire event into the transcript. */
 function reduce(prev: Item[], e: ReviewEvent): Item[] {
   switch (e.type) {
+    case "snapshot": {
+      // A message still on its way to the server isn't in the snapshot yet.
+      const last = e.messages.findLast((m) => m.role === "user");
+      const sending = prev.filter((i) => i.kind === "message" && i.sending && i.text !== last?.content);
+      return [...e.current.reduce(reduce, stored(e.messages)), ...sending];
+    }
     case "assistant_delta": {
       const id = `blk:${e.blockId}`;
       const idx = prev.findIndex((i) => i.id === id);

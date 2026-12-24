@@ -377,15 +377,17 @@ function renderBlock(b: Block, ctx: Ctx | undefined): ReactNode {
 const INLINE =
   /(`+)([\s\S]+?)\1|\*\*([\s\S]+?)\*\*|\*([^*\n]+?)\*|\b_([^_\n]+?)_\b|\[([^\]]+)\]\(([^)\s]+)\)/g;
 
+// matchAll, not exec: bold and italic text is parsed by a nested call, and exec
+// would have the two share the regex's lastIndex.
 function inline(text: string, ctx: Ctx | undefined, keyBase: string): ReactNode[] {
   const out: ReactNode[] = [];
   let last = 0;
-  INLINE.lastIndex = 0;
-
-  for (let m = INLINE.exec(text); m; m = INLINE.exec(text)) {
+  for (const m of text.matchAll(INLINE)) {
     if (m.index > last) out.push(...linkify(text.slice(last, m.index), ctx, `${keyBase}:${last}`));
     const key = `${keyBase}:i${m.index}`;
-    const [, , code, bold, star, under, linkText, href] = m;
+    const [, , code, bold, star, under, rawLinkText, href] = m;
+    // `[**8.g3**](game:8:.)`: a link has its own look, so markers inside are noise.
+    const linkText = rawLinkText?.replace(/^[*`]+|[*`]+$/g, "");
 
     if (code !== undefined) {
       // Inline code is linkified too — `rnbq.../ w KQkq - 5 13` in backticks is
@@ -396,9 +398,9 @@ function inline(text: string, ctx: Ctx | undefined, keyBase: string): ReactNode[
         </code>,
       );
     } else if (bold !== undefined) {
-      out.push(<strong key={key}>{linkify(bold, ctx, key)}</strong>);
+      out.push(<strong key={key}>{inline(bold, ctx, key)}</strong>);
     } else if (star !== undefined || under !== undefined) {
-      out.push(<em key={key}>{linkify((star ?? under) as string, ctx, key)}</em>);
+      out.push(<em key={key}>{inline((star ?? under) as string, ctx, key)}</em>);
     } else if (linkText !== undefined) {
       // Three cases, in order. An http(s) href is a real link — the coach writes
       // Lichess training links. Anything else is either a move tag naming a
