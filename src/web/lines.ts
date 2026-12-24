@@ -157,7 +157,11 @@ export function parseDeclaration(
 
   // A line that continues another needs no number of its own; one that doesn't
   // has nowhere to branch from without one.
-  const start = prefix.length ? prefix[prefix.length - 1].ply : parsed.start;
+  const branch = prefix.length ? prefix[prefix.length - 1].ply : null;
+  // Numbered anyway, and differently from where it branches: the coach's tags
+  // will use its own numbers and find nothing, so it is unreadable, not a line.
+  if (branch !== null && parsed.start !== null && parsed.start !== branch) return null;
+  const start = branch ?? parsed.start;
   if (start === null || start < 0) return null;
 
   const own = parsed.sans.map((san, i) => ({ ply: start + i + 1, san }));

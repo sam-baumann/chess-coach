@@ -53,6 +53,18 @@ test("a continuation of a line that isn't there is not a line", () => {
   assert.equal(parseDeclaration("line from=A@Qh5", "12.c3", [first]), null);
 });
 
+test("a continuation numbered against its branch is not a line", () => {
+  const first = parseDeclaration("line id=A", "17.exd5 cxd5", []);
+  assert.ok(first);
+  assert.equal(parseDeclaration("line from=A@cxd5", "40.c4 41.dxc4", [first]), null);
+  // The right number, but the wrong side to move.
+  assert.equal(parseDeclaration("line from=A@cxd5", "18...c4", [first]), null);
+  assert.equal(
+    parseDeclaration("line from=A@cxd5", "18.c4 dxc4", [first])?.notation,
+    "17.exd5 cxd5 18.c4 dxc4",
+  );
+});
+
 test("a line with no move number has nowhere to branch from", () => {
   assert.equal(parseDeclaration("line", "Nxd4 exd4 Bg5", []), null);
   // Unless it continues one that does.
