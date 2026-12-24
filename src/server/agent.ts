@@ -499,7 +499,7 @@ export function attach(sessionId: string, game: Game): EventEmitter {
       // Pinned rather than left to the SDK default: a review is a judgment task
       // — finding the one habit behind five errors, not summarising an engine
       // dump. Override with HUB_MODEL if you want to trade quality for cost.
-      model: process.env.HUB_MODEL ?? "claude-opus-5",
+      model: process.env.HUB_MODEL ?? "claude-opus-5-6",
       permissionMode: "dontAsk",
       allowedTools: ALLOWED_TOOLS,
       hooks: { PreToolUse: [{ hooks: [guardBash] }] },
@@ -517,7 +517,9 @@ export function attach(sessionId: string, game: Game): EventEmitter {
   const session: LiveSession = {
     id: sessionId,
     gameId: game.id,
-    sweepAnnounced: scanRel !== null,
+    // A resumed session keeps the system prompt it was first given, so whatever
+    // hubContext() says now never reaches it. Announce the sweep on its next turn.
+    sweepAnnounced: scanRel !== null && !stored?.agentSessionId,
     q,
     push: queue.push,
     closeQueue: queue.close,
@@ -571,7 +573,7 @@ export function sendUserTurn(sessionId: string, game: Game, text: string): void 
   if (!s.sweepAnnounced && sweepStatus(s.gameId)?.status === "done") {
     const rel = relative(REPO_ROOT, scanPath(s.gameId));
     prefix =
-      `[hub] The pass-1 sweep for this game has finished since this review started. ` +
+      `[hub] The pass-1 sweep for this game is complete, whatever the setup notes say. ` +
       `It is on disk at \`${rel}\` — read it to locate the critical moments, and run ` +
       `probe_moments.py against it rather than scan_game.py.\n\n`;
     s.sweepAnnounced = true;
