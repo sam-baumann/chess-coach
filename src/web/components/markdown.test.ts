@@ -103,6 +103,10 @@ test("an open bracket in a finished message is kept", () => {
   assert.match(render("the range [1, 5"), /the range \[1, 5/);
   // And one in streamed code is code, not a link.
   assert.match(render("```\nxs[0", true), /xs\[0/);
+  assert.match(render("so `xs[0", true), /xs\[0/);
+  assert.match(render("so `xs[` opens it", true), /xs\[/);
+  // A bracket that was never a link comes back without waiting for the end.
+  assert.match(render(`the eval stays in [0.3, 0.5) for the next ten moves or so, then drops`, true), /in \[0\.3/);
 });
 
 test("a finished declaration that cannot be read says so", () => {
