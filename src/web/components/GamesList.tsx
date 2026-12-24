@@ -51,6 +51,25 @@ function SweepCell({ game, onSweep }: { game: Game; onSweep: (id: string, force:
   );
 }
 
+/** Where the browser keeps the last name that fetched. */
+const USERNAME_KEY = "lichess-username";
+
+// Both throw in a browser set to block site data, where the field just starts empty.
+function rememberedName(): string {
+  try {
+    return localStorage.getItem(USERNAME_KEY) ?? "";
+  } catch {
+    return "";
+  }
+}
+function rememberName(name: string): void {
+  try {
+    localStorage.setItem(USERNAME_KEY, name);
+  } catch {
+    // Nothing depends on it.
+  }
+}
+
 export function GamesList({
   health,
   onOpen,
@@ -74,9 +93,10 @@ export function GamesList({
 
   // Seed only while the field is untouched. /api/health awaits a stockfish probe,
   // so it can land after the user has started typing a different name.
+  // The name the hub is set to track wins over the one this browser last used.
   useEffect(() => {
-    if (health?.username) setUsername((current) => current || health.username!);
-  }, [health?.username]);
+    if (health) setUsername((current) => current || health.username || rememberedName());
+  }, [health]);
 
   // Sweeps run for minutes in a child process; this keeps the badges live
   // without polling.
@@ -104,6 +124,7 @@ export function GamesList({
     try {
       const r = await api.refresh(username || undefined);
       setGames(r.games);
+      if (username) rememberName(username);
     } catch (err) {
       const e = err as Error & { help?: string };
       setError({ message: e.message, help: e.help });

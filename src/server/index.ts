@@ -1,5 +1,5 @@
-import { existsSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, realpathSync } from "node:fs";
+import { join, relative } from "node:path";
 import Fastify from "fastify";
 import fastifyStatic from "@fastify/static";
 import { PORT, REPO_ROOT, REVIEWS_DIR, ensureDirs, lichessToken, storedUsername } from "./config.ts";
@@ -8,7 +8,7 @@ import { rebuildIndex, watchGameLog } from "./gamelog.ts";
 import { registerRoutes } from "./routes.ts";
 import { closeAllSessions } from "./agent.ts";
 import { closeAllSse } from "./sse.ts";
-import { checkStockfish, reconcileInterruptedSweeps } from "./sweep.ts";
+import { checkSandbox, checkStockfish, reconcileInterruptedSweeps } from "./sweep.ts";
 
 async function main(): Promise<void> {
   ensureDirs();
@@ -30,7 +30,26 @@ async function main(): Promise<void> {
   // reviews/<name>.html and this serves it.)
   // ensureDirs() has created REVIEWS_DIR, so this registers unconditionally —
   // a page the agent writes mid-session is served without a restart.
-  await app.register(fastifyStatic, { root: REVIEWS_DIR, prefix: "/reviews/" });
+  await app.register(fastifyStatic, {
+    root: REVIEWS_DIR,
+    prefix: "/reviews/",
+    // A directory's index would be served without passing allowedPath below.
+    index: false,
+    // The pages are the agent's own HTML. An opaque origin keeps their scripts
+    // from reading the hub's API, which knows more than the agent may.
+    // Only them: the app's own fallback page is sent through these options too.
+    setHeaders: (res, path) => {
+      if (!path.startsWith(REVIEWS_DIR)) return;
+      res.setHeader("Content-Security-Policy", "sandbox allow-scripts allow-popups allow-popups-to-escape-sandbox");
+    },
+    // The agent can write here but not read the rest of the disk. A link it left
+    // would have this server, which can, serve the target.
+    allowedPath: (path, root) => {
+      if (root !== REVIEWS_DIR) return true;
+      const file = join(REVIEWS_DIR, path);
+      return !existsSync(file) || realpathSync(file) === join(realpathSync(REVIEWS_DIR), relative(REVIEWS_DIR, file));
+    },
+  });
 
   // In production the built SPA is served from the same origin; in dev, Vite
   // serves it on :5173 and proxies /api here.
@@ -61,6 +80,9 @@ async function main(): Promise<void> {
   console.log(`  log       ${parsed.entries.length} entries, ${parsed.vocab.length} tags in vocabulary`);
   console.log(`  lichess   ${lichessToken() ? "token found" : "NO TOKEN — see /api/setup-help"}`);
   console.log(`  stockfish ${engine ? "found" : "NOT ON PATH — sweeps will fail"}`);
+  if (!(await checkSandbox())) {
+    console.log("  sandbox   MISSING — reviews will fail; install bubblewrap and socat");
+  }
   if (interrupted > 0) {
     console.log(`  sweeps    ${interrupted} interrupted by a restart, marked failed — re-run them`);
   }
