@@ -53,7 +53,7 @@ export const api = {
         // which is what the trace is drawn in; eval_before is read for row 0
         // alone, since the starting position has no row of its own.
         scan: {
-          rows: { ply: number; fen_after: string; wcp_after: number; eval_before: number }[];
+          rows: { ply: number; uci: string; fen_after: string; wcp_after: number; eval_before: number }[];
         } | null;
         sessions: ReviewSession[];
       }>,
@@ -68,7 +68,7 @@ export const api = {
       json<{
         startPly: number;
         startFen: string;
-        steps: { san: string; label: string; fen: string }[];
+        steps: { san: string; uci: string; label: string; fen: string }[];
         truncated: boolean;
       }>,
     ),

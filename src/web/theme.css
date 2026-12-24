@@ -201,7 +201,7 @@ table.games tbody tr { cursor: pointer; }
 .sq.d { background: var(--sq-d); }
 .sq.hl::after {
   content: ""; position: absolute; inset: 0;
-  background: var(--hl); opacity: .42; pointer-events: none;
+  background: var(--hl); opacity: .68; pointer-events: none;
 }
 .pc {
   font-size: min(6.4vw, 30px); line-height: 1; position: relative; z-index: 1;

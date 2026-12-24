@@ -19,8 +19,19 @@ function captionFor(off: { line: string | null; move: string | null }): string {
   return `${off.line} — not played in the game`;
 }
 
+/**
+ * The squares a move left and arrived on, for the board to mark. Castling marks
+ * the king's two; a position quoted as a FEN came from no particular move.
+ */
+function squaresOf(uci: string | undefined): string[] {
+  return uci ? [uci.slice(0, 2), uci.slice(2, 4)] : [];
+}
+
 /** The scan rows the review reads — a subset of what scan_game.py writes. */
-type Row = { ply: number; fen_after: string; wcp_after: number; eval_before: number };
+type Row = { ply: number; uci: string; fen_after: string; wcp_after: number; eval_before: number };
+
+/** One half-move of a replayed line. */
+type Step = { label: string; fen: string; uci: string };
 
 export function ReviewView({ gameId, onBack }: { gameId: string; onBack: () => void }) {
   const [game, setGame] = useState<Game | null>(null);
@@ -40,6 +51,7 @@ export function ReviewView({ gameId, onBack }: { gameId: string; onBack: () => v
     fen: string;
     line: string | null;
     move: string | null;
+    uci?: string;
   } | null>(null);
 
   const load = useMemo(
@@ -97,14 +109,14 @@ export function ReviewView({ gameId, onBack }: { gameId: string; onBack: () => v
    * times in a review, every step of a declared line is the same replay, and
    * each fetch spawns a Python process.
    */
-  const lineCache = useRef(new Map<string, { label: string; fen: string }[]>());
+  const lineCache = useRef(new Map<string, Step[]>());
   const showLine = useCallback(
     (line: string, step: number) => {
       const mine = ++boardMoves.current;
       // On the tap, not on the reply: the reply can be seconds away, and by then
       // the reader may be typing in the composer this would scroll off screen.
       revealBoard();
-      const show = (steps: { label: string; fen: string }[]) => {
+      const show = (steps: Step[]) => {
         const at = steps[step];
         // A line whose steps ran out is the coach declaring more half-moves than
         // replay_line.py keeps; say so rather than showing a neighbouring
@@ -113,7 +125,7 @@ export function ReviewView({ gameId, onBack }: { gameId: string; onBack: () => v
           setError(`Couldn't show move ${step + 1} of ${line}: the line replays ${steps.length} move(s).`);
           return;
         }
-        setOffGame({ fen: at.fen, line, move: at.label });
+        setOffGame({ fen: at.fen, line, move: at.label, uci: at.uci });
       };
 
       const cached = lineCache.current.get(line);
@@ -209,6 +221,7 @@ export function ReviewView({ gameId, onBack }: { gameId: string; onBack: () => v
   const currentFen = fens[ply] ?? START_FEN;
 
   const boardFen = offGame?.fen ?? currentFen;
+  const lastMove = squaresOf(offGame ? offGame.uci : rows[ply - 1]?.uci);
 
   // Ply 0 is the starting position, which has no row of its own; row 1's
   // eval_before is that position, and it is already White's point of view
@@ -248,6 +261,7 @@ export function ReviewView({ gameId, onBack }: { gameId: string; onBack: () => v
           <div ref={boardRef} style={{ scrollMarginTop: 8 }}>
             <Board
               fen={boardFen}
+              highlight={lastMove}
               caption={
                 offGame
                   ? captionFor(offGame)
