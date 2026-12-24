@@ -101,6 +101,18 @@ export function ChatPane({
     if (el && pinned.current) el.scrollTop = el.scrollHeight;
   }, [items, thinking]);
 
+  // The same when the log itself changes size: a phone's keyboard, or the board
+  // above it growing, would otherwise cut off the end of the last message.
+  useEffect(() => {
+    const el = logRef.current;
+    if (!el) return;
+    const observer = new ResizeObserver(() => {
+      if (pinned.current) el.scrollTop = el.scrollHeight;
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+
   async function send() {
     const text = draft.trim();
     if (!text) return;

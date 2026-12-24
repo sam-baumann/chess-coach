@@ -5,6 +5,7 @@ import { plyLabel } from "../ply.ts";
 import { Board } from "./Board.tsx";
 import { ChatPane } from "./ChatPane.tsx";
 import { EvalTrace } from "./EvalTrace.tsx";
+import { useVisibleHeight } from "../viewport.ts";
 
 const START_FEN = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
 
@@ -52,7 +53,14 @@ export function ReviewView({ gameId, onBack }: { gameId: string; onBack: () => v
     line: string | null;
     move: string | null;
     uci?: string;
+    /** The whole line and where in it the board is, for stepping along it. */
+    steps?: Step[];
+    at?: number;
   } | null>(null);
+  /** Phone only: the board enlarged, and the evaluation trace opened. */
+  const [bigBoard, setBigBoard] = useState(false);
+  const [showEval, setShowEval] = useState(false);
+  const short = useVisibleHeight();
 
   const load = useMemo(
     () => async () => {
@@ -116,6 +124,7 @@ export function ReviewView({ gameId, onBack }: { gameId: string; onBack: () => v
       // On the tap, not on the reply: the reply can be seconds away, and by then
       // the reader may be typing in the composer this would scroll off screen.
       revealBoard();
+      setError(null);
       const show = (steps: Step[]) => {
         const at = steps[step];
         // A line whose steps ran out is the coach declaring more half-moves than
@@ -125,7 +134,7 @@ export function ReviewView({ gameId, onBack }: { gameId: string; onBack: () => v
           setError(`Couldn't show move ${step + 1} of ${line}: the line replays ${steps.length} move(s).`);
           return;
         }
-        setOffGame({ fen: at.fen, line, move: at.label, uci: at.uci });
+        setOffGame({ fen: at.fen, line, move: at.label, uci: at.uci, steps, at: step });
       };
 
       const cached = lineCache.current.get(line);
@@ -148,6 +157,13 @@ export function ReviewView({ gameId, onBack }: { gameId: string; onBack: () => v
     },
     [gameId, revealBoard],
   );
+
+  const stepLine = (to: number) => {
+    const step = offGame?.steps?.[to];
+    if (!step) return;
+    boardMoves.current++;
+    setOffGame({ ...offGame, fen: step.fen, move: step.label, uci: step.uci, at: to });
+  };
 
   const chatJump = useCallback(
     (next: number) => {
@@ -220,6 +236,12 @@ export function ReviewView({ gameId, onBack }: { gameId: string; onBack: () => v
   const moves = game.moves.split(" ").filter(Boolean);
   const currentFen = fens[ply] ?? START_FEN;
 
+  // On a phone the board stays put and only the chat scrolls. Not before there is
+  // a chat, or while the sweep panel needs the room: that page just scrolls.
+  const pinned = swept && session !== null;
+  const lineAt = offGame?.at ?? 0;
+  const lineEnd = (offGame?.steps?.length ?? 1) - 1;
+
   const boardFen = offGame?.fen ?? currentFen;
   const lastMove = squaresOf(offGame ? offGame.uci : rows[ply - 1]?.uci);
 
@@ -229,7 +251,11 @@ export function ReviewView({ gameId, onBack }: { gameId: string; onBack: () => v
   const wcp = !rows.length ? null : ply <= 0 ? rows[0].eval_before : (rows[ply - 1]?.wcp_after ?? null);
 
   return (
-    <section className="review-page">
+    <section
+      className={["review-page", pinned && "pinned", short && "short", bigBoard && "big-board", showEval && "show-eval"]
+        .filter(Boolean)
+        .join(" ")}
+    >
       <div className="toolbar">
         <button className="btn ghost" onClick={onBack}>
           ← games
@@ -250,6 +276,9 @@ export function ReviewView({ gameId, onBack }: { gameId: string; onBack: () => v
         >
           lichess.org/{game.id}
         </a>
+        <button className="btn ghost phone-only" aria-pressed={showEval} onClick={() => setShowEval((v) => !v)}>
+          eval
+        </button>
       </div>
 
       {error && <div className="card notice" style={{ marginBottom: 18 }}>{error}</div>}
@@ -258,7 +287,12 @@ export function ReviewView({ gameId, onBack }: { gameId: string; onBack: () => v
         {/* The frame is the only marker that the board has left the game — no
             panel, no strip. An arrow brings it back. */}
         <div className={`board-col${offGame ? " off-game" : ""}`}>
-          <div ref={boardRef} style={{ scrollMarginTop: 8 }}>
+          <div
+            ref={boardRef}
+            className="board-box"
+            style={{ scrollMarginTop: 8 }}
+            onClick={() => setBigBoard((v) => !v)}
+          >
             <Board
               fen={boardFen}
               highlight={lastMove}
@@ -328,12 +362,45 @@ export function ReviewView({ gameId, onBack }: { gameId: string; onBack: () => v
                 </span>
               </div>
 
-              <h2 style={{ marginTop: 26 }}>Evaluation</h2>
-              {/* The number is the game's, at the current ply. The trace is the
-                  game's too, so it stays put when the board shows a what-if —
-                  that position has no eval, and borrowing a nearby one would be
-                  worse than showing nothing. */}
-              <EvalTrace gameId={gameId} ply={ply} plyCount={fens.length - 1} wcp={wcp} />
+              {/* Phone only, in place of the nav above while the board is off the
+                  game: there the board is right by the text, so walking a line is
+                  worth more than the slider. */}
+              {offGame && (
+                <div className="line-nav phone-only">
+                  <button
+                    className="btn ghost"
+                    aria-label="Previous move of the line"
+                    onClick={() => stepLine(lineAt - 1)}
+                    disabled={lineAt <= 0}
+                  >
+                    ‹
+                  </button>
+                  <span className="num">
+                    {offGame.move ?? "position"}
+                    {lineEnd > 0 && ` · ${lineAt + 1}/${lineEnd + 1}`}
+                  </span>
+                  <button
+                    className="btn ghost"
+                    aria-label="Next move of the line"
+                    onClick={() => stepLine(lineAt + 1)}
+                    disabled={lineAt >= lineEnd}
+                  >
+                    ›
+                  </button>
+                  <button className="btn ghost back" onClick={() => toPly(ply)}>
+                    back to game
+                  </button>
+                </div>
+              )}
+
+              <div className="eval-box">
+                <h2 style={{ marginTop: 26 }}>Evaluation</h2>
+                {/* The number is the game's, at the current ply. The trace is the
+                    game's too, so it stays put when the board shows a what-if —
+                    that position has no eval, and borrowing a nearby one would be
+                    worse than showing nothing. */}
+                <EvalTrace gameId={gameId} ply={ply} plyCount={fens.length - 1} wcp={wcp} />
+              </div>
             </>
           ) : (
             <div className="card" style={{ marginTop: 16 }}>
