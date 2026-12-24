@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
-import { existsSync, realpathSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, delimiter, join, relative } from "node:path";
 import {
@@ -15,9 +15,11 @@ import type { Game, ReviewEvent, ReviewMessage, ReviewSession } from "../shared/
 import {
   AGENT_UV_CACHE,
   AGENT_WORKSPACE,
+  GAME_LOG_TEMPLATE_PATH,
   NOTES_DIR,
   REPO_ROOT,
   REVIEWS_DIR,
+  WORKSPACE_LINKS,
   ensureAgentWorkspace,
 } from "./config.ts";
 import { getDb } from "./db.ts";
@@ -99,10 +101,19 @@ const guardBash: HookCallback = async (input) => {
  * files on it worth hiding, so the home directory and mounted drives are closed
  * outright and only what a review uses is opened again.
  */
-const CLOSED = [homedir(), "/mnt", "/media", "/run/media"];
+const CLOSED = [homedir(), REPO_ROOT, "/mnt", "/media", "/run/media", "/Volumes"];
+
+/**
+ * The parts of the repo a review reads: what the workspace links to. Not the
+ * whole repo, which can hold a `.env`, the token file, and worktrees with their
+ * own copies of both.
+ */
+const READABLE = WORKSPACE_LINKS.map((path) => join(REPO_ROOT, path));
 
 /** The agent may change these and nothing else outside its scratch directory. */
 const WRITABLE = [NOTES_DIR, REVIEWS_DIR];
+
+const CLAUDE_DIR = process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude");
 
 /** An executable on PATH and, when it is a symlink, the file behind it. */
 function executable(name: string): string[] {
@@ -141,15 +152,33 @@ export const ALLOWED_TOOLS = [
   "Bash",
   "Skill",
   "TodoWrite",
-  absoluteRule("Read", `${REPO_ROOT}/**`),
+  ...READABLE.map((path) => absoluteRule("Read", path.endsWith(".md") ? path : `${path}/**`)),
   ...["notes", "reviews"].flatMap((dir) => [
     absoluteRule("Edit", `${REPO_ROOT}/${dir}/**`),
     absoluteRule("Edit", `${AGENT_WORKSPACE}/${dir}/**`),
   ]),
 ];
 
-/** Variable names that look like they hold a secret. */
-const SECRET_NAME = /KEY|TOKEN|SECRET|PASSW|CREDENTIAL|AUTH/i;
+/**
+ * Variables the agent's commands may see. Any other could be a secret under a
+ * name nobody thought to list. The proxy ones carry the sandbox's own proxy.
+ */
+const VISIBLE_ENV = /^(PATH|HOME|USER|LOGNAME|SHELL|TERM|LANG|LC_.*|TZ|TMPDIR|PWD|UV_CACHE_DIR|UV_PYTHON.*|XDG_DATA_HOME|(ALL|HTTPS?|NO)_PROXY)$/i;
+
+/**
+ * The parts of the user's own settings that sign Claude Code in. The rest of
+ * that file is deliberately not loaded; see `settingSources` in attach().
+ */
+function userSignIn(): { apiKeyHelper?: string; env: Record<string, string> } {
+  try {
+    const { apiKeyHelper, env } = JSON.parse(
+      readFileSync(join(CLAUDE_DIR, "settings.json"), "utf8"),
+    ) as { apiKeyHelper?: string; env?: Record<string, string> };
+    return { ...(apiKeyHelper ? { apiKeyHelper } : {}), env: env ?? {} };
+  } catch {
+    return { env: {} }; // no settings file, or not one we can read
+  }
+}
 
 /**
  * The agent process's environment. The Lichess token is the server's alone. The
@@ -157,13 +186,19 @@ const SECRET_NAME = /KEY|TOKEN|SECRET|PASSW|CREDENTIAL|AUTH/i;
  * code out of the shared one, so a sandboxed command must not be able to edit it.
  */
 export function agentEnv(): Record<string, string | undefined> {
-  const env: Record<string, string | undefined> = { ...process.env, UV_CACHE_DIR: AGENT_UV_CACHE };
+  const env: Record<string, string | undefined> = {
+    ...process.env,
+    ...userSignIn().env,
+    UV_CACHE_DIR: AGENT_UV_CACHE,
+  };
   delete env.LICHESS_API_TOKEN;
   return env;
 }
 
 export function agentSettings(): Settings {
+  const { apiKeyHelper } = userSignIn();
   return {
+    ...(apiKeyHelper ? { apiKeyHelper } : {}),
     sandbox: {
       enabled: true,
       // The SDK defaults this to true when `enabled` comes in via its own option,
@@ -177,19 +212,27 @@ export function agentSettings(): Settings {
       autoAllowBashIfSandboxed: true,
       filesystem: {
         denyRead: CLOSED,
-        allowRead: [REPO_ROOT, uvPythonDir(), ...executable("uv"), ...executable("stockfish")],
+        allowRead: [
+          ...READABLE,
+          AGENT_WORKSPACE,
+          AGENT_UV_CACHE,
+          uvPythonDir(),
+          ...executable("uv"),
+          ...executable("stockfish"),
+        ],
         // cwd is always writable, and a deny on it would beat an allow beneath
         // it. That is why cwd is the workspace and not the repo, where a new
         // vite.config.js or .venv would be run by the server outside the sandbox.
         allowWrite: [...WRITABLE, AGENT_UV_CACHE],
         // The two real directories in it. Swapping `data` for a link would aim
         // ensureAgentWorkspace()'s cleanup at whatever the link points to.
-        denyWrite: [`${AGENT_WORKSPACE}/.claude`, `${AGENT_WORKSPACE}/data`],
+        // The template is copied into place by the server, so it isn't the agent's.
+        denyWrite: [`${AGENT_WORKSPACE}/.claude`, `${AGENT_WORKSPACE}/data`, GAME_LOG_TEMPLATE_PATH],
       },
       credentials: {
         // The agent process may need ANTHROPIC_API_KEY; its commands never do.
-        envVars: Object.keys(process.env)
-          .filter((name) => SECRET_NAME.test(name))
+        envVars: Object.keys(agentEnv())
+          .filter((name) => !VISIBLE_ENV.test(name))
           .map((name) => ({ name, mode: "deny" as const })),
       },
       network: {
@@ -208,7 +251,8 @@ export function agentSettings(): Settings {
       deny: [
         "WebFetch",
         "WebSearch",
-        // Inside the readable repo, so it has to be named. A glob rather than the
+        absoluteRule("Edit", GAME_LOG_TEMPLATE_PATH),
+        // Not opened above, but named so no later opening exposes it. A glob rather than the
         // bare path: the sandbox skips a read-deny entry whose file does not
         // exist at startup, and this one is absent until the user adds a token.
         absoluteRule("Read", `${REPO_ROOT}/.claude/settings*.json`),
@@ -637,11 +681,24 @@ export function listSessionsForGame(gameId: string): ReviewSession[] {
   return rows.map((r) => getSession(r.id)!).filter(Boolean);
 }
 
-/** Where Claude Code keeps a session's transcript, by the directory it ran in. */
-function transcriptPath(agentSessionId: string): string {
-  const config = process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude");
-  const project = realpathSync(AGENT_WORKSPACE).replace(/[^a-zA-Z0-9]/g, "-");
-  return join(config, "projects", project, `${agentSessionId}.jsonl`);
+/**
+ * Whether Claude Code can still resume a session. It looks only in the folder
+ * for the directory it runs in, so a transcript from before the agent had its
+ * own workspace doesn't count. The folder is named after that directory, but a
+ * name over 200 characters is cut there and given a hash we don't reproduce.
+ */
+function canResume(agentSessionId: string): boolean {
+  const projects = join(CLAUDE_DIR, "projects");
+  const own = realpathSync(AGENT_WORKSPACE).replace(/[^a-zA-Z0-9]/g, "-");
+  try {
+    return readdirSync(projects).some(
+      (name) =>
+        (name === own || (own.length > 200 && name.startsWith(own.slice(0, 200)))) &&
+        existsSync(join(projects, name, `${agentSessionId}.jsonl`)),
+    );
+  } catch {
+    return false; // no projects folder yet
+  }
 }
 
 /** Subscribe to a review's event stream, starting the agent process on first use. */
@@ -649,14 +706,12 @@ export function attach(sessionId: string, game: Game): EventEmitter {
   const bus = busFor(sessionId);
   if (live.has(sessionId)) return bus;
 
+  ensureAgentWorkspace();
   const stored = getSession(sessionId);
   // Claude Code deletes transcripts after a month, and resuming a missing one is
   // an error, so an older review starts afresh from the messages the hub kept.
   const resume =
-    stored?.agentSessionId && existsSync(transcriptPath(stored.agentSessionId))
-      ? stored.agentSessionId
-      : null;
-  ensureAgentWorkspace();
+    stored?.agentSessionId && canResume(stored.agentSessionId) ? stored.agentSessionId : null;
   const queue = messageQueue();
 
   // The file exists from the moment the sweep *starts* (and survives a failure),

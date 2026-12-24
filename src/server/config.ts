@@ -1,4 +1,5 @@
 import {
+  constants,
   copyFileSync,
   existsSync,
   mkdirSync,
@@ -6,7 +7,6 @@ import {
   readlinkSync,
   rmSync,
   symlinkSync,
-  writeFileSync,
 } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join, resolve } from "node:path";
@@ -40,7 +40,7 @@ export const SKILLS_DIR = join(REPO_ROOT, ".claude", "skills");
  */
 export const AGENT_WORKSPACE = join(DATA_DIR, "agent", "workspace");
 export const AGENT_UV_CACHE = join(DATA_DIR, "agent", "uv-cache");
-const WORKSPACE_LINKS = ["CLAUDE.md", "notes", "reviews", "specs", "data/sweeps", ".claude/skills"];
+export const WORKSPACE_LINKS = ["CLAUDE.md", "notes", "reviews", "specs", "data/sweeps", ".claude/skills"];
 
 function readLink(path: string): string | null {
   try {
@@ -87,7 +87,10 @@ export function ensureDirs(): void {
 export function ensureGameLog(): void {
   if (existsSync(GAME_LOG_PATH)) return;
   try {
-    copyFileSync(GAME_LOG_TEMPLATE_PATH, GAME_LOG_PATH);
+    // A link to nowhere also counts as absent, and copying would create whatever
+    // it names. The agent can leave one here, so drop it and never write through.
+    rmSync(GAME_LOG_PATH, { force: true });
+    copyFileSync(GAME_LOG_TEMPLATE_PATH, GAME_LOG_PATH, constants.COPYFILE_EXCL);
   } catch (err) {
     // A missing template is a broken checkout, not a reason to refuse to boot;
     // the log reader already treats an unreadable file as an empty one.
@@ -122,8 +125,8 @@ export function lichessToken(): string | null {
 
 /**
  * The username the coach treats as "the user", read from
- * `.claude/lichess-user.local.md` so the hub knows whose games these are without
- * asking again on every sync.
+ * `.claude/lichess-user.local.md`. The user writes that file; without it the
+ * games list remembers the last name typed, in the browser.
  */
 export function storedUsername(): string | null {
   try {
@@ -133,12 +136,6 @@ export function storedUsername(): string | null {
   } catch {
     return null;
   }
-}
-
-/** Remember whose games these are, once a first sync has shown the name is right. */
-export function rememberUsername(username: string): void {
-  if (storedUsername()) return;
-  writeFileSync(join(REPO_ROOT, ".claude", "lichess-user.local.md"), `${username}\n`);
 }
 
 /**

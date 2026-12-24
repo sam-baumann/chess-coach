@@ -51,6 +51,9 @@ function SweepCell({ game, onSweep }: { game: Game; onSweep: (id: string, force:
   );
 }
 
+/** Where the browser keeps the last name that fetched. */
+const USERNAME_KEY = "lichess-username";
+
 export function GamesList({
   health,
   onOpen,
@@ -59,7 +62,7 @@ export function GamesList({
   onOpen: (gameId: string) => void;
 }) {
   const [games, setGames] = useState<Game[]>([]);
-  const [username, setUsername] = useState("");
+  const [username, setUsername] = useState(() => localStorage.getItem(USERNAME_KEY) ?? "");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<{ message: string; help?: string } | null>(null);
 
@@ -104,6 +107,7 @@ export function GamesList({
     try {
       const r = await api.refresh(username || undefined);
       setGames(r.games);
+      if (username) localStorage.setItem(USERNAME_KEY, username);
     } catch (err) {
       const e = err as Error & { help?: string };
       setError({ message: e.message, help: e.help });

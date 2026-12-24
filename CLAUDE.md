@@ -68,8 +68,7 @@ session is the one recurring habit, if there is one.
 **Puzzle training** — Present the position, wait for the user's answer, then explain.
 
 **Player review** — When given a Lichess username, look for recurring patterns across games.
-In the hub, work from the games it has already synced rather than fetching them yourself. In a
-terminal session, fetch their recent games from the public endpoint below.
+Fetch their recent games from the public endpoint below.
 Read `notes/game-log.md` alongside them — the log already holds the pattern work from past
 sessions — and log the sweep as a single `player review` entry.
 
@@ -91,7 +90,7 @@ curl -sfL "https://lichess.org/game/export/<gameId>?clocks=true" -H "Accept: app
 `<gameId>` is the first 8 characters after `lichess.org/`. A player's own link has four more,
 and shared ones may end in `/white` or `/black`; with either left on, the request is a 404.
 
-A player's recent games, when the hub isn't there to have synced them:
+A player's recent games:
 
 ```bash
 curl -sfL -A chess-coach "https://lichess.org/api/games/user/<username>?max=10&opening=true" -H "Accept: application/x-chess-pgn"

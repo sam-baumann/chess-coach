@@ -33,6 +33,13 @@ async function main(): Promise<void> {
   await app.register(fastifyStatic, {
     root: REVIEWS_DIR,
     prefix: "/reviews/",
+    // A directory's index would be served without passing allowedPath below.
+    index: false,
+    // The pages are the agent's own HTML. An opaque origin keeps their scripts
+    // from reading the hub's API, which knows more than the agent may.
+    setHeaders: (res) => {
+      res.setHeader("Content-Security-Policy", "sandbox allow-scripts allow-popups allow-popups-to-escape-sandbox");
+    },
     // The agent can write here but not read the rest of the disk. A link it left
     // would have this server, which can, serve the target.
     allowedPath: (path) => {

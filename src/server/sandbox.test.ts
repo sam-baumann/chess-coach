@@ -7,6 +7,7 @@ import { ALLOWED_TOOLS, agentEnv, agentSettings } from "./agent.ts";
 import {
   AGENT_UV_CACHE,
   AGENT_WORKSPACE,
+  GAME_LOG_TEMPLATE_PATH,
   REPO_ROOT,
   ensureAgentWorkspace,
 } from "./config.ts";
@@ -72,6 +73,11 @@ test("home and other drives are closed, and only the review's own files reopened
     `${HOME}/.local/share/uv/credentials/x`,
     `${HOME}/some-other-project/.env`,
     "/mnt/backup/home/.ssh/id_ed25519",
+    "/Volumes/Backup/home/.ssh/id_ed25519",
+    `${REPO_ROOT}/.env`,
+    `${REPO_ROOT}/.claude/settings.local.json`,
+    `${REPO_ROOT}/.claude/worktrees/x/.claude/settings.local.json`,
+    `${REPO_ROOT}/data/hub.db`,
   ]) {
     assert.ok(within(path, denyRead), `${path} is not closed`);
     assert.ok(!within(path, allowRead), `${path} is reopened`);
@@ -96,6 +102,7 @@ test("commands cannot write to anything the server or another project runs", () 
   }
   assert.ok(within(`${REPO_ROOT}/notes/game-log.md`, writable));
   assert.ok(within(`${REPO_ROOT}/reviews/game.html`, writable));
+  assert.ok(within(GAME_LOG_TEMPLATE_PATH, fs().denyWrite), "the server copies this into place");
   // Its own settings, which would load in the next session.
   assert.ok(within(`${AGENT_WORKSPACE}/.claude/settings.json`, fs().denyWrite));
 });
@@ -110,11 +117,12 @@ test("the Lichess token is out of reach by file and by environment", () => {
   try {
     process.env.LICHESS_API_TOKEN = "lip_x";
     process.env.ANTHROPIC_API_KEY = "sk-x";
+    process.env.GH_PAT = "x";
     assert.equal(agentEnv().LICHESS_API_TOKEN, undefined);
     // The agent process signs in with this one, so it is hidden from commands only.
     assert.equal(agentEnv().ANTHROPIC_API_KEY, "sk-x");
     const hidden = agentSettings().sandbox?.credentials?.envVars?.map((v) => v.name) ?? [];
-    assert.ok(hidden.includes("ANTHROPIC_API_KEY"));
+    assert.ok(hidden.includes("ANTHROPIC_API_KEY") && hidden.includes("GH_PAT"));
     assert.ok(!hidden.includes("PATH"));
   } finally {
     process.env = before;
