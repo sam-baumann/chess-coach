@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { existsSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
-import { delimiter, join, relative } from "node:path";
+import { basename, delimiter, join, relative } from "node:path";
 import {
   query,
   type HookCallback,
@@ -555,7 +555,8 @@ function toReviewEvents(msg: SDKMessage, session: LiveSession): ReviewEvent[] {
 /** A path as the coach knows it, without where the repo or its workspace live. */
 function shortPath(path: string): string {
   const base = path.startsWith(`${AGENT_WORKSPACE}/`) ? AGENT_WORKSPACE : REPO_ROOT;
-  return relative(base, path);
+  const short = relative(base, path);
+  return short.startsWith("..") ? basename(path) : short;
 }
 
 /** A one-line, human-readable "what is it doing right now" for the chat pane. */
