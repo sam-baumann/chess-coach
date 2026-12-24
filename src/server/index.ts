@@ -37,12 +37,15 @@ async function main(): Promise<void> {
     index: false,
     // The pages are the agent's own HTML. An opaque origin keeps their scripts
     // from reading the hub's API, which knows more than the agent may.
-    setHeaders: (res) => {
+    // Only them: the app's own fallback page is sent through these options too.
+    setHeaders: (res, path) => {
+      if (!path.startsWith(REVIEWS_DIR)) return;
       res.setHeader("Content-Security-Policy", "sandbox allow-scripts allow-popups allow-popups-to-escape-sandbox");
     },
     // The agent can write here but not read the rest of the disk. A link it left
     // would have this server, which can, serve the target.
-    allowedPath: (path) => {
+    allowedPath: (path, root) => {
+      if (root !== REVIEWS_DIR) return true;
       const file = join(REVIEWS_DIR, path);
       return !existsSync(file) || realpathSync(file) === join(realpathSync(REVIEWS_DIR), relative(REVIEWS_DIR, file));
     },

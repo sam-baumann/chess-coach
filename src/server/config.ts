@@ -87,9 +87,9 @@ export function ensureDirs(): void {
 export function ensureGameLog(): void {
   if (existsSync(GAME_LOG_PATH)) return;
   try {
-    // A link to nowhere also counts as absent, and copying would create whatever
-    // it names. The agent can leave one here, so drop it and never write through.
-    rmSync(GAME_LOG_PATH, { force: true });
+    // Exclusive, so this fails on a link to nowhere, which also counts as absent.
+    // Copying through one the agent left would create whatever file it names, and
+    // replacing one the user made would lose a log on an unmounted drive.
     copyFileSync(GAME_LOG_TEMPLATE_PATH, GAME_LOG_PATH, constants.COPYFILE_EXCL);
   } catch (err) {
     // A missing template is a broken checkout, not a reason to refuse to boot;

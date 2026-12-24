@@ -118,12 +118,14 @@ test("the Lichess token is out of reach by file and by environment", () => {
     process.env.LICHESS_API_TOKEN = "lip_x";
     process.env.ANTHROPIC_API_KEY = "sk-x";
     process.env.GH_PAT = "x";
+    process.env["BASH_FUNC_which%%"] = "() { :; }";
     assert.equal(agentEnv().LICHESS_API_TOKEN, undefined);
     // The agent process signs in with this one, so it is hidden from commands only.
     assert.equal(agentEnv().ANTHROPIC_API_KEY, "sk-x");
     const hidden = agentSettings().sandbox?.credentials?.envVars?.map((v) => v.name) ?? [];
     assert.ok(hidden.includes("ANTHROPIC_API_KEY") && hidden.includes("GH_PAT"));
     assert.ok(!hidden.includes("PATH"));
+    assert.ok(!hidden.includes("BASH_FUNC_which%%") && !("BASH_FUNC_which%%" in agentEnv()));
   } finally {
     process.env = before;
   }

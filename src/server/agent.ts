@@ -163,20 +163,29 @@ export const ALLOWED_TOOLS = [
  * Variables the agent's commands may see. Any other could be a secret under a
  * name nobody thought to list. The proxy ones carry the sandbox's own proxy.
  */
-const VISIBLE_ENV = /^(PATH|HOME|USER|LOGNAME|SHELL|TERM|LANG|LC_.*|TZ|TMPDIR|PWD|UV_CACHE_DIR|UV_PYTHON.*|XDG_DATA_HOME|(ALL|HTTPS?|NO)_PROXY)$/i;
+const VISIBLE_ENV = /^(PATH|HOME|USER|LOGNAME|SHELL|TERM|LANG|LC_.*|TZ|TMPDIR|PWD|UV_CACHE_DIR|UV_PYTHON.*|UV_SYSTEM_CERTS|UV_NATIVE_TLS|SSL_CERT_(FILE|DIR)|XDG_DATA_HOME|(ALL|HTTPS?|NO)_PROXY)$/i;
+
+const SIGN_IN_HELPERS = [
+  "apiKeyHelper",
+  "awsAuthRefresh",
+  "awsCredentialExport",
+  "gcpAuthRefresh",
+  "proxyAuthHelper",
+];
 
 /**
  * The parts of the user's own settings that sign Claude Code in. The rest of
  * that file is deliberately not loaded; see `settingSources` in attach().
  */
-function userSignIn(): { apiKeyHelper?: string; env: Record<string, string> } {
+function userSignIn(): { helpers: Partial<Settings>; env: Record<string, string> } {
   try {
-    const { apiKeyHelper, env } = JSON.parse(
-      readFileSync(join(CLAUDE_DIR, "settings.json"), "utf8"),
-    ) as { apiKeyHelper?: string; env?: Record<string, string> };
-    return { ...(apiKeyHelper ? { apiKeyHelper } : {}), env: env ?? {} };
+    const settings = JSON.parse(readFileSync(join(CLAUDE_DIR, "settings.json"), "utf8")) as Settings;
+    const helpers = Object.fromEntries(
+      Object.entries(settings).filter(([key]) => SIGN_IN_HELPERS.includes(key)),
+    );
+    return { helpers, env: settings.env ?? {} };
   } catch {
-    return { env: {} }; // no settings file, or not one we can read
+    return { helpers: {}, env: {} }; // no settings file, or not one we can read
   }
 }
 
@@ -192,13 +201,15 @@ export function agentEnv(): Record<string, string | undefined> {
     UV_CACHE_DIR: AGENT_UV_CACHE,
   };
   delete env.LICHESS_API_TOKEN;
+  // Bash exports functions under names like `BASH_FUNC_x%%`, and the sandbox
+  // rejects its whole configuration over one name it can't express.
+  for (const name of Object.keys(env)) if (!/^[A-Za-z_]\w*$/.test(name)) delete env[name];
   return env;
 }
 
 export function agentSettings(): Settings {
-  const { apiKeyHelper } = userSignIn();
   return {
-    ...(apiKeyHelper ? { apiKeyHelper } : {}),
+    ...userSignIn().helpers,
     sandbox: {
       enabled: true,
       // The SDK defaults this to true when `enabled` comes in via its own option,
@@ -261,7 +272,25 @@ export function agentSettings(): Settings {
   };
 }
 
-function hubContext(game: Game, scanRelPath: string | null, earlier: ReviewMessage[]): string {
+/**
+ * The conversation so far, for an agent taking over a review whose transcript is
+ * gone. Sent with the user's next message, so it is in the new transcript.
+ */
+function recap(earlier: ReviewMessage[]): string {
+  if (!earlier.length) return "";
+  return [
+    "[hub] This review was already under way and you are picking it up again. The",
+    "conversation so far, oldest first; the user can still see all of it:",
+    "",
+    ...earlier.map((m) => `<${m.role}>\n${m.content}\n</${m.role}>`),
+    "",
+    "[hub] The user's new message:",
+    "",
+    "",
+  ].join("\n");
+}
+
+function hubContext(game: Game, scanRelPath: string | null): string {
   const lines = [
     "## You are running inside the Chess Improvement Hub",
     "",
@@ -379,18 +408,6 @@ function hubContext(game: Game, scanRelPath: string | null, earlier: ReviewMessa
     "the page in both themes instead.",
   );
 
-  if (earlier.length) {
-    lines.push(
-      "",
-      "### Earlier in this review",
-      "",
-      "This review was already under way and you are picking it up again. The",
-      "conversation so far, oldest first; the user can still see all of it:",
-      "",
-      ...earlier.map((m) => `<${m.role}>\n${m.content}\n</${m.role}>`),
-    );
-  }
-
   return lines.join("\n");
 }
 
@@ -400,6 +417,8 @@ interface LiveSession {
   gameId: string;
   /** True once the agent has been told the sweep is available. */
   sweepAnnounced: boolean;
+  /** Earlier conversation the agent has yet to be told about; empty once sent. */
+  recap: string;
   q: Query;
   push: (text: string) => void;
   /** Ends the push generator; without it the iterator parks on a promise forever. */
@@ -750,7 +769,7 @@ export function attach(sessionId: string, game: Game): EventEmitter {
       systemPrompt: {
         type: "preset",
         preset: "claude_code",
-        append: hubContext(game, scanRel, resume ? [] : (stored?.messages ?? [])),
+        append: hubContext(game, scanRel),
       },
       ...(resume ? { resume } : {}),
       stderr: (data) => console.error("[agent]", data.trimEnd()),
@@ -768,6 +787,7 @@ export function attach(sessionId: string, game: Game): EventEmitter {
     closeQueue: queue.close,
     bus,
     agentSessionId: resume,
+    recap: resume ? "" : recap(stored?.messages ?? []),
     streamMessageId: null,
     textBlockIndexes: [],
     textBlockCursor: 0,
@@ -821,7 +841,8 @@ export function sendUserTurn(sessionId: string, game: Game, text: string): void 
       `probe_moments.py against it rather than scan_game.py.\n\n`;
     s.sweepAnnounced = true;
   }
-  s.push(prefix + text);
+  s.push(prefix + s.recap + text);
+  s.recap = "";
 }
 
 /**
