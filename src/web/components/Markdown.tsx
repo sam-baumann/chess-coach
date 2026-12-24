@@ -66,8 +66,13 @@ function declare(blocks: Block[]): { blocks: Block[]; lines: DeclaredLine[] } {
   return { blocks: out, lines };
 }
 
-/** A link cut off anywhere before its closing paren: `[14... d5`, `[14... d5](A:14`. */
-const HALF_LINK = /\[([^[\]]*)(?:\](?:\([^)\s]*)?)?$/;
+/**
+ * A link cut off anywhere before its closing paren: `[14... d5`, `[14... d5](A:14`.
+ *
+ * An open bracket is only presumed a link for as long as link text usually runs,
+ * on one line and outside code — past that it is a bracket the coach wrote.
+ */
+const HALF_LINK = /\[([^[\]`\n]{0,40})(?:\](?:\([^)\s]*)?)?$/;
 
 /**
  * Show a link that is still arriving as its text, without the syntax around it.
@@ -77,7 +82,10 @@ const HALF_LINK = /\[([^[\]]*)(?:\](?:\([^)\s]*)?)?$/;
  * bracket is something the coach wrote.
  */
 function settleTail(blocks: Block[]): Block[] {
-  const settle = (s: string) => s.replace(HALF_LINK, "$1");
+  const settle = (s: string) => {
+    const inCode = (s.match(/`/g)?.length ?? 0) % 2 === 1;
+    return inCode ? s : s.replace(HALF_LINK, "$1");
+  };
   const last = blocks.at(-1);
   if (!last) return blocks;
   const rest = blocks.slice(0, -1);
