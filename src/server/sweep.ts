@@ -102,13 +102,24 @@ export function stockfishMissingHelp(): string {
   ].join("\n");
 }
 
-export function checkStockfish(): Promise<boolean> {
+function succeeds(command: string): Promise<boolean> {
   return new Promise((resolve) => {
-    const p = spawn("sh", ["-c", "command -v stockfish"], { stdio: "ignore" });
+    const p = spawn("sh", ["-c", command], { stdio: "ignore" });
     p.on("close", (code) => resolve(code === 0));
     p.on("error", () => resolve(false));
   });
 }
+
+export const checkStockfish = (): Promise<boolean> => succeeds("command -v stockfish");
+
+/**
+ * Whether the agent's commands can be sandboxed. macOS has what it needs built
+ * in; on Linux bubblewrap is also run once, because some distributions install
+ * it but forbid the user namespaces it depends on.
+ */
+export const checkSandbox = async (): Promise<boolean> =>
+  process.platform !== "linux" ||
+  succeeds("command -v socat && bwrap --unshare-user --ro-bind / / true");
 
 export interface StartSweepResult {
   status: "started" | "already-running" | "already-done" | "unavailable";

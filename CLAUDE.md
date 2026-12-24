@@ -68,7 +68,8 @@ session is the one recurring habit, if there is one.
 **Puzzle training** — Present the position, wait for the user's answer, then explain.
 
 **Player review** — When given a Lichess username, look for recurring patterns across games.
-The hub syncs those games itself; work from what it has rather than fetching them yourself.
+In the hub, work from the games it has already synced rather than fetching them yourself. In a
+terminal session, fetch their recent games from the public endpoint below.
 Read `notes/game-log.md` alongside them — the log already holds the pattern work from past
 sessions — and log the sweep as a single `player review` entry.
 
@@ -84,8 +85,19 @@ anything. When you do want something it doesn't keep — clock times and move
 timings are the usual ones — `curl` the public export endpoint directly:
 
 ```bash
-curl -sL "https://lichess.org/game/export/<gameId>?clocks=true" -H "Accept: application/x-chess-pgn"
+curl -sfL "https://lichess.org/game/export/<gameId>?clocks=true" -H "Accept: application/x-chess-pgn"
 ```
+
+`<gameId>` is the first 8 characters after `lichess.org/`. A player's own link has four more,
+and shared ones may end in `/white` or `/black`; with either left on, the request is a 404.
+
+A player's recent games, when the hub isn't there to have synced them:
+
+```bash
+curl -sfL -A chess-coach "https://lichess.org/api/games/user/<username>?max=10&opening=true" -H "Accept: application/x-chess-pgn"
+```
+
+(`-A` because Lichess answers curl's own user agent with a 404 on that one.)
 
 `specs/lichess-api.json` is the full OpenAPI spec (172 paths) if you need
 anything beyond that. **Don't read it whole — it's 1.5MB.** Look up the one path

@@ -3,6 +3,7 @@ node_modules/
 .env
 .DS_Store
 .claude/*.local.md
+.claude/settings.local.json
 _preview/
 __pycache__/
 .claude/worktrees/

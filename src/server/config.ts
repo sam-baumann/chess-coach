@@ -1,4 +1,13 @@
-import { copyFileSync, existsSync, readFileSync, mkdirSync } from "node:fs";
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readlinkSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join, resolve } from "node:path";
 
@@ -10,7 +19,8 @@ export const REPO_ROOT = resolve(here, "..", "..");
 export const DATA_DIR = join(REPO_ROOT, "data");
 export const SWEEP_DIR = join(DATA_DIR, "sweeps");
 export const DB_PATH = join(DATA_DIR, "hub.db");
-export const GAME_LOG_PATH = join(REPO_ROOT, "notes", "game-log.md");
+export const NOTES_DIR = join(REPO_ROOT, "notes");
+export const GAME_LOG_PATH = join(NOTES_DIR, "game-log.md");
 /**
  * The log's header — entry format, tag vocabulary, recurrence rule — kept as a
  * tracked seed because the log itself is not. Entries are the user's own game
@@ -19,6 +29,41 @@ export const GAME_LOG_PATH = join(REPO_ROOT, "notes", "game-log.md");
 export const GAME_LOG_TEMPLATE_PATH = join(REPO_ROOT, "notes", "game-log.template.md");
 export const REVIEWS_DIR = join(REPO_ROOT, "reviews");
 export const SKILLS_DIR = join(REPO_ROOT, ".claude", "skills");
+
+/**
+ * The agent's working directory, and its own uv cache beside it.
+ *
+ * The sandbox lets commands write anywhere in cwd, so cwd cannot be the repo: the
+ * server runs code from there. This directory holds only links to the parts of
+ * the repo a review uses, at the same relative paths, so the skills' commands
+ * work unchanged while writes land on the real paths and are judged there.
+ */
+export const AGENT_WORKSPACE = join(DATA_DIR, "agent", "workspace");
+export const AGENT_UV_CACHE = join(DATA_DIR, "agent", "uv-cache");
+const WORKSPACE_LINKS = ["CLAUDE.md", "notes", "reviews", "specs", "data/sweeps", ".claude/skills"];
+
+function readLink(path: string): string | null {
+  try {
+    return readlinkSync(path);
+  } catch {
+    return null; // absent, or not a link
+  }
+}
+
+/** Build the workspace's links, replacing anything a review left in their place. */
+export function ensureAgentWorkspace(): void {
+  mkdirSync(AGENT_UV_CACHE, { recursive: true });
+  for (const path of WORKSPACE_LINKS) {
+    const link = join(AGENT_WORKSPACE, path);
+    const target = join(REPO_ROOT, path);
+    // Left alone when right: another review may be using it this moment.
+    if (readLink(link) === target) continue;
+    // rmSync removes a link itself, never what it points at.
+    rmSync(link, { recursive: true, force: true });
+    mkdirSync(dirname(link), { recursive: true });
+    symlinkSync(target, link);
+  }
+}
 
 export const PORT = Number(process.env.PORT ?? 3001);
 
@@ -56,9 +101,9 @@ export function ensureGameLog(): void {
  * second `.env` keeps one place to rotate the secret. An env var still wins, for
  * running the server elsewhere.
  *
- * Only the server reads this. `settingSources` excludes `local`, so the token is
- * never injected into the agent's environment, and `agentSettings()` denies the
- * file to every tool besides.
+ * Only the server reads this. `settingSources` excludes `local` and `agentEnv()`
+ * drops the variable, so the token never reaches the agent's environment, and
+ * `agentSettings()` denies the file to every tool besides.
  */
 export function lichessToken(): string | null {
   const fromEnv = process.env.LICHESS_API_TOKEN;
@@ -88,6 +133,12 @@ export function storedUsername(): string | null {
   } catch {
     return null;
   }
+}
+
+/** Remember whose games these are, once a first sync has shown the name is right. */
+export function rememberUsername(username: string): void {
+  if (storedUsername()) return;
+  writeFileSync(join(REPO_ROOT, ".claude", "lichess-user.local.md"), `${username}\n`);
 }
 
 /**

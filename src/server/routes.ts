@@ -1,6 +1,6 @@
 import type { FastifyInstance } from "fastify";
 import type { ReviewEvent, SweepEvent } from "../shared/events.ts";
-import { storedUsername, lichessToken, TOKEN_SETUP_HELP } from "./config.ts";
+import { rememberUsername, storedUsername, lichessToken, TOKEN_SETUP_HELP } from "./config.ts";
 import {
   attach,
   cancelScheduledClose,
@@ -64,6 +64,7 @@ export function registerRoutes(app: FastifyInstance): void {
           rated: req.body?.rated,
         });
         upsertGames(games);
+        if (games.length) rememberUsername(username);
         return { fetched: games.length, games: listGames(30) };
       } catch (err) {
         if (err instanceof LichessError) {

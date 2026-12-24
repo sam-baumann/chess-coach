@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
-import { existsSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
-import { join, relative } from "node:path";
+import { delimiter, join, relative } from "node:path";
 import {
   query,
   type HookCallback,
@@ -12,7 +12,14 @@ import {
   type Settings,
 } from "@anthropic-ai/claude-agent-sdk";
 import type { Game, ReviewEvent, ReviewMessage, ReviewSession } from "../shared/events.ts";
-import { REPO_ROOT } from "./config.ts";
+import {
+  AGENT_UV_CACHE,
+  AGENT_WORKSPACE,
+  NOTES_DIR,
+  REPO_ROOT,
+  REVIEWS_DIR,
+  ensureAgentWorkspace,
+} from "./config.ts";
 import { getDb } from "./db.ts";
 import { PROBE_SCRIPT, scanPath, sweepStatus } from "./sweep.ts";
 
@@ -28,17 +35,6 @@ import { PROBE_SCRIPT, scanPath, sweepStatus } from "./sweep.ts";
  * turns don't re-pay process startup. The agent's own session id is persisted so
  * a server restart can `resume` rather than losing the thread.
  */
-
-export const ALLOWED_TOOLS = [
-  "Read",
-  "Write",
-  "Edit",
-  "Glob",
-  "Grep",
-  "Bash",
-  "Skill",
-  "TodoWrite",
-];
 
 /**
  * A blunt guard against the obvious footguns; this is a local single-user app.
@@ -97,65 +93,30 @@ const guardBash: HookCallback = async (input) => {
  */
 
 /**
- * Paths no tool may read. One list, because `Read(...)` deny rules are merged
- * into the sandbox's own `denyRead`: a single entry here covers both Bash and
- * the Read/Edit/Write tools, which never enter the sandbox at all. Two parallel
- * lists would drift, and a path present in only one fails open on the other route.
+ * Where a review may read and write, as short allowlists.
  *
- * The list is required because sandbox reads default to the *whole machine* —
- * only writes are scoped to cwd. Without it `cat ~/.ssh/id_ed25519` succeeds
- * inside the sandbox.
+ * Reads default to the *whole machine* and there is no complete list of the
+ * files on it worth hiding, so the home directory and mounted drives are closed
+ * outright and only what a review uses is opened again.
  */
-function deniedReads(home: string): string[] {
-  return [
-    `${home}/.ssh`,
-    // A sibling of ~/.claude, not a child: a rule on `.claude/**` misses it, and
-    // it holds 80KB of account and session state.
-    `${home}/.claude.json`,
-    `${home}/.claude`,
-    `${home}/.config/gh`,
-    `${home}/.config/gcloud`,
-    `${home}/.codex`,
-    `${home}/.aws`,
-    `${home}/.gnupg`,
-    `${home}/.docker`,
-    `${home}/.kube`,
-    `${home}/.netrc`,
-    `${home}/.git-credentials`,
-    `${home}/.npmrc`,
-    `${home}/.bash_history`,
-  ];
+const CLOSED = [homedir(), "/mnt", "/media", "/run/media"];
+
+/** The agent may change these and nothing else outside its scratch directory. */
+const WRITABLE = [NOTES_DIR, REVIEWS_DIR];
+
+/** An executable on PATH and, when it is a symlink, the file behind it. */
+function executable(name: string): string[] {
+  for (const dir of (process.env.PATH ?? "").split(delimiter)) {
+    const path = join(dir, name);
+    if (dir && existsSync(path)) return [...new Set([path, realpathSync(path)])];
+  }
+  return [];
 }
 
-/**
- * Paths no tool may write. Bash is already confined to cwd by the sandbox, and
- * the sandbox's own protected paths cover `.claude/settings*` and `.claude/skills`
- * even inside cwd — but Edit and Write bypass the sandbox entirely, so the
- * config and the code that loads it need denying explicitly. Without this the
- * agent can edit its own sandbox settings, or a skill, and the change takes
- * effect on the next server restart.
- */
-function deniedWrites(home: string): string[] {
-  return [
-    `${REPO_ROOT}/src`,
-    `${REPO_ROOT}/.claude`,
-    // Bash can't reach these (writes are scoped to cwd), but Write can, and a
-    // line appended to a shell profile is code execution on the host at next login.
-    `${home}/.bashrc`,
-    `${home}/.bash_profile`,
-    `${home}/.profile`,
-    `${home}/.zshrc`,
-    `${home}/.config/autostart`,
-    `${home}/.local/bin`,
-  ];
-}
-
-/** uv honours these before falling back to ~/.cache/uv; a mismatch fails every sweep. */
-function uvCacheDir(): string {
-  const explicit = process.env.UV_CACHE_DIR;
-  if (explicit) return explicit;
-  const xdg = process.env.XDG_CACHE_HOME;
-  return xdg ? join(xdg, "uv") : "~/.cache/uv";
+/** Interpreters uv installed itself. Its parent also holds uv's stored credentials. */
+function uvPythonDir(): string {
+  const data = process.env.XDG_DATA_HOME || join(homedir(), ".local", "share");
+  return process.env.UV_PYTHON_INSTALL_DIR || join(data, "uv", "python");
 }
 
 /**
@@ -168,13 +129,40 @@ function absoluteRule(tool: "Read" | "Edit", path: string): string {
   return `${tool}(//${path.replace(/^\/+/, "")})`;
 }
 
-export function agentSettings(): Settings {
-  const home = homedir();
-  // Written as a glob rather than the bare path: the sandbox skips a read-deny
-  // entry whose file does not exist at startup, and settings.local.json is absent
-  // until the user adds their token.
-  const localSettings = `${REPO_ROOT}/.claude/settings*.json`;
+/**
+ * What runs without asking; under `dontAsk`, everything else is refused.
+ *
+ * Read, Glob, Grep, Edit and Write run in-process and never enter the sandbox,
+ * so a bare entry for one of them would approve it for every path on the
+ * machine. `Edit(...)` rules cover every tool that changes files. A path is
+ * listed both ways it can be spelled: through the workspace's links, and real.
+ */
+export const ALLOWED_TOOLS = [
+  "Bash",
+  "Skill",
+  "TodoWrite",
+  absoluteRule("Read", `${REPO_ROOT}/**`),
+  ...["notes", "reviews"].flatMap((dir) => [
+    absoluteRule("Edit", `${REPO_ROOT}/${dir}/**`),
+    absoluteRule("Edit", `${AGENT_WORKSPACE}/${dir}/**`),
+  ]),
+];
 
+/** Variable names that look like they hold a secret. */
+const SECRET_NAME = /KEY|TOKEN|SECRET|PASSW|CREDENTIAL|AUTH/i;
+
+/**
+ * The agent process's environment. The Lichess token is the server's alone. The
+ * package cache is the agent's own: the server and the user's other projects run
+ * code out of the shared one, so a sandboxed command must not be able to edit it.
+ */
+export function agentEnv(): Record<string, string | undefined> {
+  const env: Record<string, string | undefined> = { ...process.env, UV_CACHE_DIR: AGENT_UV_CACHE };
+  delete env.LICHESS_API_TOKEN;
+  return env;
+}
+
+export function agentSettings(): Settings {
   return {
     sandbox: {
       enabled: true,
@@ -188,11 +176,21 @@ export function agentSettings(): Settings {
       allowUnsandboxedCommands: false,
       autoAllowBashIfSandboxed: true,
       filesystem: {
-        // cwd is REPO_ROOT and is writable by default, which already covers
-        // notes/game-log.md, data/sweeps, and reviews/. uv is the one thing that
-        // writes outside it; with the cache read-only it dies on its own lock
-        // file ("failed to open .../sdists-v9/.git: Read-only file system").
-        allowWrite: [uvCacheDir()],
+        denyRead: CLOSED,
+        allowRead: [REPO_ROOT, uvPythonDir(), ...executable("uv"), ...executable("stockfish")],
+        // cwd is always writable, and a deny on it would beat an allow beneath
+        // it. That is why cwd is the workspace and not the repo, where a new
+        // vite.config.js or .venv would be run by the server outside the sandbox.
+        allowWrite: [...WRITABLE, AGENT_UV_CACHE],
+        // The two real directories in it. Swapping `data` for a link would aim
+        // ensureAgentWorkspace()'s cleanup at whatever the link points to.
+        denyWrite: [`${AGENT_WORKSPACE}/.claude`, `${AGENT_WORKSPACE}/data`],
+      },
+      credentials: {
+        // The agent process may need ANTHROPIC_API_KEY; its commands never do.
+        envVars: Object.keys(process.env)
+          .filter((name) => SECRET_NAME.test(name))
+          .map((name) => ({ name, mode: "deny" as const })),
       },
       network: {
         // lichess.org for the public game export the coach curls directly.
@@ -202,27 +200,24 @@ export function agentSettings(): Settings {
         // Deny rather than prompt. Nothing here can answer a prompt.
         //
         // Note this gates sandboxed commands only. In-process tools are not
-        // covered, which is why WebFetch is denied below rather than left to
-        // this allowlist.
+        // covered, which is why the web tools are denied below as well.
         strictAllowlist: true,
       },
     },
     permissions: {
       deny: [
-        // A bare allowedTools entry auto-approves a whole tool before any
-        // callback or scoped rule is consulted, and `strictAllowlist` explicitly
-        // does not reach in-process tools — so WebFetch would be unrestricted
-        // egress straight past the network allowlist. Unused in six reviews.
         "WebFetch",
-        ...deniedReads(home).map((p) => absoluteRule("Read", p)),
-        absoluteRule("Read", localSettings),
-        ...deniedWrites(home).map((p) => absoluteRule("Edit", p)),
+        "WebSearch",
+        // Inside the readable repo, so it has to be named. A glob rather than the
+        // bare path: the sandbox skips a read-deny entry whose file does not
+        // exist at startup, and this one is absent until the user adds a token.
+        absoluteRule("Read", `${REPO_ROOT}/.claude/settings*.json`),
       ],
     },
   };
 }
 
-function hubContext(game: Game, scanRelPath: string | null): string {
+function hubContext(game: Game, scanRelPath: string | null, earlier: ReviewMessage[]): string {
   const lines = [
     "## You are running inside the Chess Improvement Hub",
     "",
@@ -335,8 +330,22 @@ function hubContext(game: Game, scanRelPath: string | null): string {
     "",
     "If the user asks for a page to keep, use the `game-review` skill but write the",
     "file to `reviews/<name>.html` — the Artifact tool is not available here. The hub",
-    "serves that directory at `/reviews/<name>.html`.",
+    "serves that directory at `/reviews/<name>.html`. Run its `preview.py` with",
+    "`--no-shots`: a browser cannot start in your sandbox, so ask the user to look at",
+    "the page in both themes instead.",
   );
+
+  if (earlier.length) {
+    lines.push(
+      "",
+      "### Earlier in this review",
+      "",
+      "This review was already under way and you are picking it up again. The",
+      "conversation so far, oldest first; the user can still see all of it:",
+      "",
+      ...earlier.map((m) => `<${m.role}>\n${m.content}\n</${m.role}>`),
+    );
+  }
 
   return lines.join("\n");
 }
@@ -543,6 +552,12 @@ function toReviewEvents(msg: SDKMessage, session: LiveSession): ReviewEvent[] {
   return events;
 }
 
+/** A path as the coach knows it, without where the repo or its workspace live. */
+function shortPath(path: string): string {
+  const base = path.startsWith(`${AGENT_WORKSPACE}/`) ? AGENT_WORKSPACE : REPO_ROOT;
+  return relative(base, path);
+}
+
 /** A one-line, human-readable "what is it doing right now" for the chat pane. */
 function summariseTool(name: string, input: unknown): string {
   const inp = (input ?? {}) as Record<string, unknown>;
@@ -560,10 +575,10 @@ function summariseTool(name: string, input: unknown): string {
     return typeof inp.description === "string" ? inp.description : cmd.slice(0, 80);
   }
   if (name === "Read" && typeof inp.file_path === "string") {
-    return `reading ${relative(REPO_ROOT, inp.file_path)}`;
+    return `reading ${shortPath(inp.file_path)}`;
   }
   if ((name === "Edit" || name === "Write") && typeof inp.file_path === "string") {
-    return `writing ${relative(REPO_ROOT, inp.file_path)}`;
+    return `writing ${shortPath(inp.file_path)}`;
   }
   if (name === "Skill" && typeof inp.skill === "string") return `using the ${inp.skill} skill`;
   return name;
@@ -621,12 +636,26 @@ export function listSessionsForGame(gameId: string): ReviewSession[] {
   return rows.map((r) => getSession(r.id)!).filter(Boolean);
 }
 
+/** Where Claude Code keeps a session's transcript, by the directory it ran in. */
+function transcriptPath(agentSessionId: string): string {
+  const config = process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude");
+  const project = realpathSync(AGENT_WORKSPACE).replace(/[^a-zA-Z0-9]/g, "-");
+  return join(config, "projects", project, `${agentSessionId}.jsonl`);
+}
+
 /** Subscribe to a review's event stream, starting the agent process on first use. */
 export function attach(sessionId: string, game: Game): EventEmitter {
   const bus = busFor(sessionId);
   if (live.has(sessionId)) return bus;
 
   const stored = getSession(sessionId);
+  // Claude Code deletes transcripts after a month, and resuming a missing one is
+  // an error, so an older review starts afresh from the messages the hub kept.
+  const resume =
+    stored?.agentSessionId && existsSync(transcriptPath(stored.agentSessionId))
+      ? stored.agentSessionId
+      : null;
+  ensureAgentWorkspace();
   const queue = messageQueue();
 
   // The file exists from the moment the sweep *starts* (and survives a failure),
@@ -639,10 +668,14 @@ export function attach(sessionId: string, game: Game): EventEmitter {
   const q = query({
     prompt: queue.iterable,
     options: {
-      cwd: REPO_ROOT,
+      cwd: AGENT_WORKSPACE,
+      env: agentEnv(),
       // Required for skill discovery — an empty array turns off .claude/skills
       // and CLAUDE.md, which is the entire point of running the agent here.
-      settingSources: ["user", "project"],
+      // Not "user": lists merge across sources, so a personal allow rule or
+      // `sandbox.excludedCommands` entry would reopen what agentSettings() closes.
+      settingSources: ["project"],
+      strictMcpConfig: true,
       skills: "all",
       // Pinned rather than left to the SDK default: a review is a judgment task
       // — finding the one habit behind five errors, not summarising an engine
@@ -651,7 +684,7 @@ export function attach(sessionId: string, game: Game): EventEmitter {
       permissionMode: "dontAsk",
       allowedTools: ALLOWED_TOOLS,
       settings: agentSettings(),
-      // Kept, and load-bearing: cwd is writable by design, so `rm -rf notes/`
+      // Kept, and load-bearing: notes/ is writable by design, so `rm -rf notes/`
       // is permitted by the sandbox and blocked only here. That makes the hook
       // the sole guard on notes/game-log.md — gitignored, unrecoverable, and the
       // one file whose loss the user would actually feel. It is also the weaker
@@ -661,9 +694,9 @@ export function attach(sessionId: string, game: Game): EventEmitter {
       systemPrompt: {
         type: "preset",
         preset: "claude_code",
-        append: hubContext(game, scanRel),
+        append: hubContext(game, scanRel, resume ? [] : (stored?.messages ?? [])),
       },
-      ...(stored?.agentSessionId ? { resume: stored.agentSessionId } : {}),
+      ...(resume ? { resume } : {}),
       stderr: (data) => console.error("[agent]", data.trimEnd()),
     },
   });
@@ -673,12 +706,12 @@ export function attach(sessionId: string, game: Game): EventEmitter {
     gameId: game.id,
     // A resumed session keeps the system prompt it was first given, so whatever
     // hubContext() says now never reaches it. Announce the sweep on its next turn.
-    sweepAnnounced: scanRel !== null && !stored?.agentSessionId,
+    sweepAnnounced: scanRel !== null && !resume,
     q,
     push: queue.push,
     closeQueue: queue.close,
     bus,
-    agentSessionId: stored?.agentSessionId ?? null,
+    agentSessionId: resume,
     streamMessageId: null,
     textBlockIndexes: [],
     textBlockCursor: 0,

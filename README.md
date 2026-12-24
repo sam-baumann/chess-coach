@@ -35,6 +35,9 @@ one you get in the terminal, not a reimplementation of them.
   the server when it syncs your games. The UI shows setup instructions if it's missing.
 - `stockfish` on PATH for engine sweeps (`brew install stockfish` / `sudo apt-get install stockfish`).
 - `uv` for the analysis scripts.
+- On Linux, `bubblewrap` and `socat`, which sandbox the coach's shell commands
+  (`sudo apt-get install bubblewrap socat`). Reviews won't start without them. Ubuntu 24.04 and
+  later also need an AppArmor profile that lets `bwrap` create user namespaces. macOS needs nothing.
 - Claude credentials for the agent — an `ANTHROPIC_API_KEY`, or an existing Claude Code login.
 
 Your notes stay where they were. `notes/game-log.md` remains the source of truth the coach
