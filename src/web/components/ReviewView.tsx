@@ -57,6 +57,9 @@ export function ReviewView({ gameId, onBack }: { gameId: string; onBack: () => v
     [rows],
   );
 
+  /** Counts board moves, so a slow variation reply can tell it has been overtaken. */
+  const boardMoves = useRef(0);
+
   /**
    * Moving through the real game is also how you leave a position that isn't in
    * it. The board is the only thing that can be showing a what-if, so the arrows,
@@ -64,11 +67,15 @@ export function ReviewView({ gameId, onBack }: { gameId: string; onBack: () => v
    * otherwise the way out would be a control the user has to notice first.
    */
   const toPly = useCallback((next: number) => {
+    boardMoves.current++;
     setOffGame(null);
     setPly(next);
   }, []);
 
-  const showFen = useCallback((fen: string) => setOffGame({ fen, line: null, move: null }), []);
+  const showFen = useCallback((fen: string) => {
+    boardMoves.current++;
+    setOffGame({ fen, line: null, move: null });
+  }, []);
 
   /**
    * Stacked on a phone, the transcript sits below the board: a position link in
@@ -93,6 +100,10 @@ export function ReviewView({ gameId, onBack }: { gameId: string; onBack: () => v
   const lineCache = useRef(new Map<string, { label: string; fen: string }[]>());
   const showLine = useCallback(
     (line: string, step: number) => {
+      const mine = ++boardMoves.current;
+      // On the tap, not on the reply: the reply can be seconds away, and by then
+      // the reader may be typing in the composer this would scroll off screen.
+      revealBoard();
       const show = (steps: { label: string; fen: string }[]) => {
         const at = steps[step];
         // A line whose steps ran out is the coach declaring more half-moves than
@@ -103,7 +114,6 @@ export function ReviewView({ gameId, onBack }: { gameId: string; onBack: () => v
           return;
         }
         setOffGame({ fen: at.fen, line, move: at.label });
-        revealBoard();
       };
 
       const cached = lineCache.current.get(line);
@@ -115,12 +125,14 @@ export function ReviewView({ gameId, onBack }: { gameId: string; onBack: () => v
         .variation(gameId, line)
         .then((r) => {
           lineCache.current.set(line, r.steps);
-          show(r.steps);
+          if (mine === boardMoves.current) show(r.steps);
         })
         // Surfaced rather than swallowed: the usual cause is notation that isn't
         // legal in the position it names, and a click that does nothing is the
         // bug this feature exists to fix.
-        .catch((e: Error) => setError(`Couldn't show ${line}: ${e.message}`));
+        .catch((e: Error) => {
+          if (mine === boardMoves.current) setError(`Couldn't show ${line}: ${e.message}`);
+        });
     },
     [gameId, revealBoard],
   );

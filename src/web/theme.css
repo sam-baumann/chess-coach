@@ -431,12 +431,11 @@ svg.trace { display: block; width: 100%; height: 124px; min-width: 0; }
   .ply-nav { gap: 8px; }
   .ply-nav .btn { min-width: 44px; min-height: 44px; font-size: 18px; }
   .ply-nav input[type="range"] { height: 32px; }
-  .ply-nav .num { width: 92px; }
 
   .review > .chat-col { height: 75dvh; min-height: 420px; }
   .chat-log { padding-right: 4px; }
   .msg .body { overflow-wrap: anywhere; }
-  .composer textarea { min-height: 48px; }
+  .composer textarea { min-height: 48px; font-size: 16px; }
   .composer .btn { min-width: 64px; }
 
   .freq .tag { width: 38%; min-width: 0; overflow-wrap: anywhere; }
