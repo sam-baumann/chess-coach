@@ -26,7 +26,7 @@
     "node": ">=22.13"
   },
   "dependencies": {
-    "@anthropic-ai/claude-agent-sdk": "^0.3.228",
+    "@anthropic-ai/claude-agent-sdk": "^0.3.357",
     "@fastify/static": "^8.2.0",
     "fastify": "^5.6.1",
     "react": "^19.2.0",

@@ -14,10 +14,11 @@ const MOVES =
     " ",
   );
 
-const render = (text: string) =>
+const render = (text: string, streaming = false) =>
   renderToStaticMarkup(
     createElement(Markdown, {
       text,
+      streaming,
       jump: buildJump({
         fens: ["start", ...MOVES.map((_, i) => `fen-${i + 1}`)],
         moves: MOVES,
@@ -79,6 +80,33 @@ test("an unfinished declaration is neither shown nor complained about", () => {
   // raw block would flash it on screen, and warning would accuse the coach of a
   // broken line it hasn't finished writing.
   assert.equal(render("```line\n14... d5 15.Nx"), "");
+});
+
+test("a half-streamed link never shows its syntax", () => {
+  const messages = [
+    `${DECLARED}The refutation is [14... d5](A:14:..), and [15.Nxd4](A:15:.) wins.`,
+    "- first\n- you played [14.e5](game:14:.) here",
+    "> as in [14.e5](game:14:.)",
+    "Try [hangingPiece](https://lichess.org/training/hangingPiece).",
+  ];
+  for (const message of messages) {
+    for (let i = 1; i <= message.length; i++) {
+      const shown = render(message.slice(0, i), true).replace(/<[^>]*>/g, "");
+      assert.doesNotMatch(shown, /[[\]]|\((?:A|game|https?):/, `at ${i}: ${shown}`);
+    }
+    // Finished, both renderings agree.
+    assert.equal(render(message, true), render(message));
+  }
+});
+
+test("an open bracket in a finished message is kept", () => {
+  assert.match(render("the range [1, 5"), /the range \[1, 5/);
+  // And one in streamed code is code, not a link.
+  assert.match(render("```\nxs[0", true), /xs\[0/);
+  assert.match(render("so `xs[0", true), /xs\[0/);
+  assert.match(render("so `xs[` opens it", true), /xs\[/);
+  // A bracket that was never a link comes back without waiting for the end.
+  assert.match(render(`the eval stays in [0.3, 0.5) for the next ten moves or so, then drops`, true), /in \[0\.3/);
 });
 
 test("a finished declaration that cannot be read says so", () => {

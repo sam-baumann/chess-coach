@@ -22,8 +22,18 @@ import { findRefs, isBareFen } from "../refs.ts";
  * inline code, bold, italic, links. Anything outside it falls through as text.
  */
 
-export function Markdown({ text, jump }: { text: string; jump?: Jump }) {
-  const { blocks, lines } = declare(parseBlocks(text));
+export function Markdown({
+  text,
+  jump,
+  streaming = false,
+}: {
+  text: string;
+  jump?: Jump;
+  /** More of this message is still arriving, so its last few characters may be half a link. */
+  streaming?: boolean;
+}) {
+  const parsed = parseBlocks(text);
+  const { blocks, lines } = declare(streaming ? settleTail(parsed) : parsed);
   const ctx = jump && { jump, lines };
   return (
     <>
@@ -54,6 +64,41 @@ function declare(blocks: Block[]): { blocks: Block[]; lines: DeclaredLine[] } {
     return { kind: "declaration", broken: !line && b.closed, content: b.content };
   });
   return { blocks: out, lines };
+}
+
+/**
+ * A link cut off anywhere before its closing paren: `[14... d5`, `[14... d5](A:14`.
+ *
+ * An open bracket is only presumed a link for as long as link text usually runs,
+ * on one line and outside code — past that it is a bracket the coach wrote.
+ */
+const HALF_LINK = /\[([^[\]`\n]{0,40})(?:\](?:\([^)\s]*)?)?$/;
+
+/**
+ * Show a link that is still arriving as its text, without the syntax around it.
+ *
+ * Every move the coach mentions is a tagged link, so otherwise `](A:14:.` would
+ * flash past on each one. Only while streaming: in a finished message an open
+ * bracket is something the coach wrote.
+ */
+function settleTail(blocks: Block[]): Block[] {
+  const settle = (s: string) => {
+    const inCode = (s.match(/`/g)?.length ?? 0) % 2 === 1;
+    return inCode ? s : s.replace(HALF_LINK, "$1");
+  };
+  const last = blocks.at(-1);
+  if (!last) return blocks;
+  const rest = blocks.slice(0, -1);
+  switch (last.kind) {
+    case "para":
+    case "heading":
+    case "quote":
+      return [...rest, { ...last, text: settle(last.text) }];
+    case "list":
+      return [...rest, { ...last, items: [...last.items.slice(0, -1), settle(last.items.at(-1) ?? "")] }];
+    default:
+      return blocks;
+  }
 }
 
 /** What a message's links are resolved against: the board, and its own declared lines. */

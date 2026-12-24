@@ -302,12 +302,17 @@ function hubContext(game: Game, scanRelPath: string | null): string {
     "- **Paste the moves from the engine.** `probe_moments.py` prints its lines in exactly",
     "  this format — `14...d5 15.Nxd4 dxc4 16.bxc4 Bd7 17.Re3` — so copy the PV rather",
     "  than retyping it. A declared line should be one the engine gave you.",
+    "- **A line lasts until your next tool call or the end of your reply.** Text on",
+    "  either side of a tool call is shown as separate messages, and tags only see blocks",
+    "  in their own. When you come back to a line, declare it again — the same id is",
+    "  fine. That includes the parent of a `from=` continuation.",
     "- The reader never sees the block. It exists so the board can replay the line.",
     "- The first move needs its number and dots; the moves after it may be bare.",
     "- Moves only — no evaluations, no words. One bad token drops the whole block, and",
     "  then every tag into it stops resolving.",
     "- A line continuing another: declare the first with the info string `line id=A`, the",
     "  continuation with `line id=B from=A@Bxd4`, and only the moves after that branch.",
+    "  Number them on from the branch: a number that disagrees with it drops the block.",
     "- Up to 24 half-moves per line.",
     "",
     "A move the game did play needs no block, only the `game` tag. Untagged notation —",
@@ -642,7 +647,7 @@ export function attach(sessionId: string, game: Game): EventEmitter {
       // Pinned rather than left to the SDK default: a review is a judgment task
       // — finding the one habit behind five errors, not summarising an engine
       // dump. Override with HUB_MODEL if you want to trade quality for cost.
-      model: process.env.HUB_MODEL ?? "claude-opus-5",
+      model: process.env.HUB_MODEL ?? "claude-opus-5-6",
       permissionMode: "dontAsk",
       allowedTools: ALLOWED_TOOLS,
       settings: agentSettings(),
@@ -666,7 +671,9 @@ export function attach(sessionId: string, game: Game): EventEmitter {
   const session: LiveSession = {
     id: sessionId,
     gameId: game.id,
-    sweepAnnounced: scanRel !== null,
+    // A resumed session keeps the system prompt it was first given, so whatever
+    // hubContext() says now never reaches it. Announce the sweep on its next turn.
+    sweepAnnounced: scanRel !== null && !stored?.agentSessionId,
     q,
     push: queue.push,
     closeQueue: queue.close,
@@ -720,7 +727,7 @@ export function sendUserTurn(sessionId: string, game: Game, text: string): void 
   if (!s.sweepAnnounced && sweepStatus(s.gameId)?.status === "done") {
     const rel = relative(REPO_ROOT, scanPath(s.gameId));
     prefix =
-      `[hub] The pass-1 sweep for this game has finished since this review started. ` +
+      `[hub] The pass-1 sweep for this game is complete, whatever the setup notes say. ` +
       `It is on disk at \`${rel}\` — read it to locate the critical moments, and run ` +
       `probe_moments.py against it rather than scan_game.py.\n\n`;
     s.sweepAnnounced = true;
