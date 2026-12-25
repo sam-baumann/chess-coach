@@ -2,7 +2,8 @@ import { existsSync, realpathSync } from "node:fs";
 import { join, relative } from "node:path";
 import Fastify from "fastify";
 import fastifyStatic from "@fastify/static";
-import { PORT, REPO_ROOT, REVIEWS_DIR, ensureDirs, lichessToken, storedUsername } from "./config.ts";
+import { isAllowedClient } from "./access.ts";
+import { HUB_PROXY, PORT, REPO_ROOT, REVIEWS_DIR, ensureDirs, lichessToken, storedUsername } from "./config.ts";
 import { getDb, closeDb } from "./db.ts";
 import { rebuildIndex, watchGameLog } from "./gamelog.ts";
 import { registerRoutes } from "./routes.ts";
@@ -22,6 +23,14 @@ async function main(): Promise<void> {
   watchGameLog();
 
   const app = Fastify({ logger: { level: process.env.LOG_LEVEL ?? "warn" } });
+
+  // Before any route: with a proxy configured the port is open to the network,
+  // and the hub has no login of its own.
+  app.addHook("onRequest", async (req, reply) => {
+    if (!isAllowedClient(req.socket.remoteAddress, HUB_PROXY)) {
+      return reply.code(403).send({ error: "This hub only answers its own machine and its proxy." });
+    }
+  });
 
   registerRoutes(app);
 
@@ -69,7 +78,7 @@ async function main(): Promise<void> {
     });
   }
 
-  await app.listen({ port: PORT, host: "127.0.0.1" });
+  await app.listen({ port: PORT, host: HUB_PROXY ? "0.0.0.0" : "127.0.0.1" });
 
   const engine = await checkStockfish();
   console.log(`\n  Chess Improvement Hub`);
@@ -77,6 +86,7 @@ async function main(): Promise<void> {
   console.log(
     `  ui        ${existsSync(webDist) ? `http://localhost:${PORT}` : "http://localhost:5173 (pnpm dev:web)"}`,
   );
+  if (HUB_PROXY) console.log(`  proxy     ${HUB_PROXY} may connect over the network`);
   console.log(`  log       ${parsed.entries.length} entries, ${parsed.vocab.length} tags in vocabulary`);
   console.log(`  lichess   ${lichessToken() ? "token found" : "NO TOKEN — see /api/setup-help"}`);
   console.log(`  stockfish ${engine ? "found" : "NOT ON PATH — sweeps will fail"}`);

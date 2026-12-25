@@ -25,6 +25,10 @@ pnpm dev          # API on :3001, UI on http://localhost:5173
 
 For a single-port build: `pnpm build`, then `pnpm dev:server` and open <http://localhost:3001>.
 
+The hub has no login, so it answers only the machine it runs on. To put it behind a reverse proxy
+on another machine, set `HUB_PROXY` to that machine's IP address; everyone else still gets a 403.
+The proxy must not buffer responses, or the coach's replies arrive all at once.
+
 The backend runs the Claude Agent SDK against this repo, so it loads `.claude/skills/` and
 `CLAUDE.md` directly — the review you get in the browser is driven by the same skills as the
 one you get in the terminal, not a reimplementation of them.

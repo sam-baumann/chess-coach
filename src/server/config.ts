@@ -66,6 +66,11 @@ export function ensureAgentWorkspace(): void {
 }
 
 export const PORT = Number(process.env.PORT ?? 3001);
+/**
+ * Address of a reverse proxy on another machine. Unset, the hub listens on
+ * loopback only; set, it listens on the network and answers only this address.
+ */
+export const HUB_PROXY = process.env.HUB_PROXY || null;
 
 export function ensureDirs(): void {
   mkdirSync(SWEEP_DIR, { recursive: true });
